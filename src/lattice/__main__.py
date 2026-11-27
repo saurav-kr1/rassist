@@ -20,7 +20,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="lattice", description="Evidence-matrix research assistant")
     parser.add_argument("--version", action="version", version=f"lattice {__version__}")
     parser.add_argument("--show-config", action="store_true", help="show which settings are set")
+    parser.add_argument("--hello")
     args = parser.parse_args()
+
+    if args.hello is not None:
+        print(f"Hello,{args.hello}")
+    else:
+        print("Lattice is installed. Commands are coming on Day 3.")
 
     settings = get_settings()
     setup_logging(settings.log_level)
@@ -36,3 +42,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
