@@ -23,10 +23,7 @@ def main() -> None:
     parser.add_argument("--hello")
     args = parser.parse_args()
 
-    if args.hello is not None:
-        print(f"Hello,{args.hello}")
-    else:
-        print("Lattice is installed. Commands are coming on Day 3.")
+   
 
     settings = get_settings()
     setup_logging(settings.log_level)
@@ -38,6 +35,10 @@ def main() -> None:
         return
 
     print("Lattice is installed. Try: lattice --show-config")
+
+    if args.hello is not None:
+        print(f"Hello, {args.hello}")
+        return
 
 
 if __name__ == "__main__":
