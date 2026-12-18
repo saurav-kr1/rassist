@@ -1,12 +1,14 @@
 from functools import lru_cache
-
+from pathlib import Path
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-
+    cache_path: Path = Path("data/cache.sqlite")
+    cache_ttl_hours: int = 168
     scopus_api_key: SecretStr | None = None
     openalex_api_key: SecretStr | None = None
     brave_api_key: SecretStr | None = None

@@ -21,6 +21,7 @@ class Paper(BaseModel):
     abstract: str | None = None
     source: SourceName
     url: str | None = None
+    venue: str | None = None                   # journal or conference name
     in_library: bool = False
 
     @field_validator("title")
@@ -41,3 +42,15 @@ class Paper(BaseModel):
             if value.startswith(prefix):
                 value = value[len(prefix):]
         return value or None
+
+    def short_citation(self) -> str:
+        """Return a short in-text citation such as "Rao et al. (2022)"."""
+        year = self.year if self.year is not None else "n.d."
+        if not self.authors:
+            return f"Unknown ({year})"
+        surname = self.authors[0].split()[-1]
+        if len(self.authors) == 1:
+            return f"{surname} ({year})"
+        if len(self.authors) == 2:
+            return f"{surname} & {self.authors[1].split()[-1]} ({year})"
+        return f"{surname} et al. ({year})"
