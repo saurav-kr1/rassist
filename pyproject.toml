@@ -1,5 +1,5 @@
 [build-system]
-requires=["setuptools>=68"]
+requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,6 +11,7 @@ dependencies = ["pydantic>=2.7", "pydantic-settings>=2.3", "httpx>=0.27", "tenac
 
 [project.optional-dependencies]
 dev = ["pytest"]
+library = ["pymupdf", "lancedb", "sentence-transformers"]
 
 [project.scripts]
 lattice = "lattice.__main__:main"
