@@ -107,6 +107,12 @@ class Store:
             start=r["start_pos"], end=r["end_pos"], text=r["text"], n_tokens=r["n_tokens"],
             bboxes=[tuple(b) for b in json.loads(r["bboxes"])]) for r in rows}
 
+    def bridges(self, doc_id: str) -> list[Chunk]:
+        """The document's bridge chunks: sentences that run from one page onto the next."""
+        rows = self._db.execute(
+            "SELECT chunk_id FROM chunks WHERE doc_id = ? AND chunk_id LIKE '%:b' ORDER BY page_no", (doc_id,))
+        return list(self.chunks([r["chunk_id"] for r in rows]).values())
+
     def pages(self, doc_id: str) -> list[PageText]:
         rows = self._db.execute(
             "SELECT * FROM pages WHERE doc_id = ? ORDER BY page_no", (doc_id,)).fetchall()

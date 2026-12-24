@@ -54,3 +54,12 @@ def test_ollama_not_running_gives_clear_error():
 
     with make_llm(handler) as llm, pytest.raises(LLMUnavailable, match="running"):
         llm.generate("hi")
+
+
+def test_slow_reply_is_not_reported_as_ollama_not_running():
+    def handler(request):
+        assert json.loads(request.content)["options"]["num_predict"] > 0
+        raise httpx.ReadTimeout("slow")
+
+    with make_llm(handler) as llm, pytest.raises(LLMUnavailable, match="too long"):
+        llm.generate("hi", json_schema={})

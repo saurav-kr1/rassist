@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lattice</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%231240e0'/><path d='M4 3v10h8' stroke='white' stroke-width='2.5' fill='none'/></svg>">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#fff,#0a0d18);--ink:light-dark(#10131f,#eceffa);--soft:light-dark(#555d75,#a3abc6);
+  --zone:light-dark(#eef2ff,#141a2e);--line:light-dark(#cfd7f0,#2b3454);--blue:#1240e0;
+  --link:light-dark(#1240e0,#93abff);--mark:light-dark(#ffec80,#5c4d00);--bad:light-dark(#a3230f,#ff9d8a)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,"Segoe UI",Ubuntu,sans-serif;display:flex;flex-direction:column}
+[hidden]{display:none!important}
+header{background:var(--blue);color:#fff;display:flex;align-items:end;gap:28px;padding:0 24px;flex:none}
+h1{font-size:24px;line-height:1;margin:0;padding:17px 0}
+nav{display:flex;gap:4px}
+nav button{background:none;color:#fff;border:0;border-radius:8px 8px 0 0;padding:10px 18px;min-height:44px;font-weight:600}
+nav button[aria-selected=true]{background:var(--bg);color:var(--ink)}
+#split{flex:1;display:flex;min-height:0}
+main{flex:1;overflow:auto;padding:28px 24px 64px}
+main>*{max-width:1100px;margin-inline:auto}
+h2{font-size:20px;line-height:1.25;margin:32px 0 4px}
+section>h2:first-child{margin-top:0}
+p{margin:4px 0 12px;max-width:70ch}
+.soft{color:var(--soft)}.small{font-size:14px}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;flex:none;border-radius:8px;border:1px solid var(--line);background:var(--bg);padding:8px 16px;min-height:44px}
+button.go{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+button.text{border:0;background:none;color:var(--link);padding:8px 0;margin-right:16px;text-decoration:underline;text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--link);outline-offset:2px}
+header :focus-visible{outline-color:#fff;outline-offset:-4px}
+input[type=text],select{width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--soft);border-radius:8px;background:var(--bg)}
+input[type=checkbox]{width:20px;height:20px;margin:2px 0 0;accent-color:var(--blue);flex:none}
+label.field{display:block;font-size:14px;font-weight:600}
+label.field input,label.field select{font-size:16px;font-weight:400;margin-top:4px}
+form,.row{display:flex;gap:10px;align-items:end;flex-wrap:wrap}
+.row{align-items:center}
+form .grow{flex:1 1 300px}form .mid{flex:1 1 180px}form .slim{flex:0 1 110px}
+.pick{list-style:none;padding:0;margin:12px 0;border-top:1px solid var(--line)}
+.pick li{display:flex;align-items:start;border-bottom:1px solid var(--line)}
+.pick label{display:flex;gap:12px;flex:1;padding:10px 4px;cursor:pointer}
+.pick b{font-weight:600}.pick small{display:block;font-size:14px;color:var(--soft)}
+.tag{font-size:13px;color:var(--soft);padding:12px 4px;white-space:nowrap}
+.zone{background:var(--zone);border-radius:12px;padding:16px 18px;margin-block:16px}
+.job{background:var(--zone);border-radius:12px;padding:14px 18px;margin-block:18px;display:flex;gap:14px;align-items:center}
+.job>div{flex:1}.job p{margin:0}
+progress{width:100%;height:8px;accent-color:var(--blue);display:block;margin-top:8px}
+.error{color:var(--bad);font-weight:600}
+#problem{background:var(--bad);color:var(--bg);padding:10px 24px;max-width:none;margin:0}
+.answers{list-style:none;padding:0;margin:20px 0}
+.answers li{padding:18px 0;border-top:1px solid var(--line)}
+.answers p{font-size:18px;margin:0 0 8px}
+mark{background:var(--mark);color:inherit;padding:2px 0;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin-block:12px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);border-right:1px solid var(--line);min-width:170px}
+th{padding:10px 12px;font-size:14px;background:var(--zone)}
+tbody th{min-width:220px;font-weight:600}
+tr>:last-child{border-right:0}tbody tr:last-child>*{border-bottom:0}
+td button{display:block;width:100%;height:100%;border:0;border-radius:0;text-align:left;background:none;padding:10px 12px}
+td button:hover{background:var(--zone)}td button[aria-pressed=true]{background:var(--mark)}
+td span{display:block;padding:10px 12px;color:var(--soft)}
+td small{display:block;font-size:13px;color:var(--soft)}
+#reader{flex:0 0 46%;border-left:1px solid var(--line);display:flex;flex-direction:column;background:var(--bg)}
+#reader>div{padding:14px 18px;overflow:auto;max-height:45%;flex:none}
+#reader h2{margin:0;font-size:17px}
+#reader iframe{flex:1;border:0;border-top:1px solid var(--line);background:#fff}
+#reader .row{justify-content:space-between;flex-wrap:nowrap;align-items:start}
+@media(max-width:1000px){#reader{position:fixed;inset:0;z-index:2}header{padding-inline:16px;gap:14px}main{padding-inline:16px}}
+@media(max-width:480px){nav button{padding-inline:10px}h1{font-size:19px}.tag{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Lattice</h1>
+  <nav role="tablist">
+    <button role="tab" id="tab-ask" aria-controls="ask">Ask a question</button>
+    <button role="tab" id="tab-compare" aria-controls="compare">Compare papers</button>
+  </nav>
+</header>
+<p id="problem" role="alert" hidden></p>
+<div id="split">
+<main>
+  <section id="ask" role="tabpanel" aria-labelledby="tab-ask">
+    <h2>What do you want to know?</h2>
+    <p class="soft">Shows the exact sentences from your papers that answer it. The AI checks every sentence before you see it, and writes nothing itself.</p>
+    <form id="ask-form">
+      <label class="field grow">Your question
+        <input type="text" id="ask-q" class="question" placeholder="What are the advantages of immersion cooling?" autocomplete="off"></label>
+      <button class="go">Find answers</button>
+    </form>
+    <div id="ask-job"></div>
+    <div id="ask-out" aria-live="polite"></div>
+  </section>
+
+  <section id="compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
+    <h2>1. Choose the columns</h2>
+    <p class="soft">Each column is one fact to look for in every paper. Let the AI suggest some, add your own, or do both.</p>
+    <form id="suggest-form">
+      <label class="field grow">What do you want to compare?
+        <input type="text" id="suggest-q" class="question" placeholder="How do the cooling methods compare?" autocomplete="off"></label>
+      <button class="go">Suggest columns</button>
+    </form>
+    <div id="suggest-job"></div>
+    <ul class="pick" id="cols"></ul>
+    <form id="own-form" class="zone">
+      <label class="field mid">Add your own column
+        <input type="text" id="own-name" placeholder="Maximum temperature" autocomplete="off"></label>
+      <label class="field slim">Unit, if any
+        <input type="text" id="own-unit" placeholder="°C" autocomplete="off"></label>
+      <label class="field grow">What to look for
+        <input type="text" id="own-about" placeholder="highest battery temperature reached" autocomplete="off"></label>
+      <button>Add column</button>
+    </form>
+    <form id="save-form">
+      <label class="field mid">Open saved columns
+        <select id="sets"></select></label>
+      <label class="field mid">Save the ticked columns as
+        <input type="text" id="set-name" placeholder="cooling" pattern="[A-Za-z0-9_\-]+" title="Letters, digits, - and _ only" autocomplete="off"></label>
+      <button>Save</button>
+      <span id="saved" class="soft small" role="status"></span>
+    </form>
+
+    <h2>2. Choose the papers</h2>
+    <div class="row"><button class="text" id="all">Tick all</button><button class="text" id="none">Untick all</button></div>
+    <ul class="pick" id="papers"></ul>
+
+    <h2>3. Fill the table</h2>
+    <div class="row"><button class="go" id="fill">Fill the table</button><span class="soft" id="size"></span></div>
+    <div id="extract-job"></div>
+    <div id="table"></div>
+  </section>
+</main>
+<aside id="reader" aria-label="Paper" hidden>
+  <div>
+    <div class="row"><h2 id="r-title"></h2><button id="r-close">Close</button></div>
+    <div id="r-body"></div>
+  </div>
+  <iframe id="r-pdf" title="The paper with the sentence marked in yellow"></iframe>
+</aside>
+</div>
+<script>
+{
+const $ = id => document.getElementById(id)
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
+const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase()
+const clock = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`
+const WORDS = {not_reported: 'Not found', failed: 'Failed', unverified: 'Not confirmed'}
+
+let papers = [], sets = [], builtin = [], jobs = {}, timer = 0, open = null
+const drawn = {}
+let mine = {tab: 'ask', question: '', columns: [], skipped: [], used: ''}     // what the user chose, kept in this browser
+try { mine = {...mine, ...JSON.parse(localStorage.lattice || '{}')} } catch {}
+const keep = () => { try { localStorage.lattice = JSON.stringify(mine) } catch {} }
+
+async function call(path, body) {
+  let reply
+  try {
+    reply = await fetch('/api/' + path, body && {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
+  } catch { throw Error('Lattice is closed. Start it again in the terminal with: lattice web') }
+  const data = await reply.json()
+  if (!reply.ok) throw Error(data.error)
+  return data
+}
+function problem(text) { $('problem').textContent = text || ''; $('problem').hidden = !text }
+const attempt = async action => { try { problem(''); await action() } catch (error) { problem(error.message) } }
+
+// ---------- jobs ----------
+const busy = () => Object.values(jobs).some(j => j.state === 'running')
+
+function follow(news) {
+  jobs = news
+  const s = jobs.suggest
+  if (s?.state === 'done' && s.id !== mine.used) {              // new suggestions replace the old ones, not your own
+    mine.used = s.id
+    mine.columns = mine.columns.filter(c => c.from !== 'suggested')
+    addColumns(s.result, 'suggested')
+  }
+  for (const kind of ['ask', 'suggest', 'extract']) drawJob(kind)
+  drawAnswers(); drawTable(); drawButtons()
+  clearTimeout(timer)
+  if (busy()) timer = setTimeout(poll, 1000)
+}
+async function poll() {
+  try { follow(await call('jobs')) }
+  catch (error) { problem(error.message); timer = setTimeout(poll, 3000) }
+}
+const start = (path, body) => attempt(async () => follow(await call(path, body)))
+
+function drawJob(kind) {
+  const j = jobs[kind], box = $(kind + '-job')
+  if (!j || j.state === 'done') { box.innerHTML = ''; return }
+  if (j.state !== 'running') {
+    box.innerHTML = j.state === 'error' ? `<p class="error" role="alert">${esc(j.error)}</p>`
+      : `<p class="soft">Stopped.${{extract: ' The cells found so far are kept.', ask: ' The answers checked so far are kept.'}[kind] || ''}</p>`
+    return
+  }
+  const left = kind === 'extract' && j.done > 1 ? `, about ${Math.ceil(j.seconds / j.done * (j.total - j.done) / 60)} min left` : ''
+  const html = `<div><p>${j.stopping ? 'Stopping after this step' : esc(j.message)}</p>
+    <p class="soft small">${j.total ? `${j.done} of ${j.total} ${kind === 'ask' ? 'checked' : 'cells'}, ` : ''}${clock(j.seconds)} so far${left}</p>
+    <progress ${j.total ? `max="${j.total}" value="${j.done}"` : ''}></progress></div>`
+  if (!box.querySelector('.job')) box.innerHTML = '<div class="job"><div></div><button data-stop>Stop</button></div>'
+  box.querySelector('.job>div').outerHTML = html                // the Stop button stays, so it keeps its focus
+  box.querySelector('[data-stop]').disabled = !!j.stopping
+}
+/** Expected time, from the last table filled on this computer (before that: 110 s a cell, measured on a laptop). */
+function wait(cells) {
+  const j = jobs.extract, min = Math.max(1, Math.round(cells * (j?.done ? j.seconds / j.done : 110) / 60))
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`
+}
+function drawButtons() {
+  for (const b of document.querySelectorAll('button.go')) b.disabled = busy()
+  const c = mine.columns.filter(c => c.on).length, p = chosenPapers().length
+  $('size').textContent = c && p ? `${p} paper${p > 1 ? 's' : ''} × ${c} column${c > 1 ? 's' : ''} = ${p * c} cell${p * c > 1 ? 's' : ''}, roughly ${wait(p * c)}. Fewer is faster.`
+    : 'Tick at least one column and one paper.'
+  if (!c || !p) $('fill').disabled = true
+}
+/** Redraw only when something changed, so the page doesn't lose focus or scroll every second. */
+function draw(id, html) { if (drawn[id] !== html) { drawn[id] = html; $(id).innerHTML = html } }
+
+// ---------- answers ----------
+function drawAnswers() {
+  const j = jobs.ask, r = j?.result
+  if (!r) return draw('ask-out', '')
+  if (!r.quotes.length && j.state !== 'done') return draw('ask-out', '')
+  if (!r.quotes.length) return draw('ask-out', `<h2>${esc(j.question)}</h2><p>${r.passages
+    ? 'The papers were searched, but no sentence answers this question.'
+    : 'Nothing in your papers is close to this question. Try the words a paper would use.'}</p>`)
+  draw('ask-out', `<h2>${esc(j.question)}</h2>
+    <p class="soft small">${r.quotes.length} checked answer${r.quotes.length > 1 ? 's' : ''}${j.state === 'running' ? ' so far. Still checking others' : ''}. There may be more in the papers.</p>
+    <ol class="answers">${r.quotes.map((q, n) => `<li><p><mark>${esc(q.text)}</mark></p>
+      <div class="soft small">${esc(q.title)}, page ${esc(q.pages)}</div>
+      <button class="text" data-answer="${n}">Read it in the paper</button></li>`).join('')}</ol>`)
+}
+
+// ---------- columns and papers ----------
+function addColumns(columns, from) {
+  for (const c of columns) {
+    const i = mine.columns.findIndex(o => same(o.name, c.name)), added = {...c, from, on: true}
+    if (i < 0) mine.columns.push(added); else mine.columns[i] = added
+  }
+  keep(); drawColumns()
+}
+function drawColumns() {
+  draw('cols', mine.columns.map((c, n) => `<li><label><input type="checkbox" id="col-${n}" data-col="${n}">
+    <span><b>${esc(c.name)}</b>${c.unit ? ` (${esc(c.unit)})` : ''}<small>${esc(c.description)}</small></span></label>
+    <span class="tag">${esc(c.from)}</span><button class="text" data-drop="${n}" aria-label="Remove ${esc(c.name)}">Remove</button></li>`).join('')
+    || '<li><label>No columns yet.</label></li>')
+  mine.columns.forEach((c, n) => $('col-' + n).checked = c.on)
+  drawButtons()
+}
+const chosenPapers = () => papers.filter(p => !mine.skipped.includes(p.doc_id)).map(p => p.doc_id)
+const chosenColumns = () => mine.columns.filter(c => c.on).map(({on, from, ...c}) => c)
+function drawPapers() {
+  draw('papers', papers.map((p, n) => `<li><label><input type="checkbox" id="paper-${n}" data-paper="${n}">
+    <span>${esc(p.title)}<small>${p.year ? esc(p.year) + ', ' : ''}${esc(p.n_pages)} pages</small></span></label></li>`).join('')
+    || '<li><label>No papers yet. In the terminal, run: lattice index --zotero</label></li>')
+  papers.forEach((p, n) => $('paper-' + n).checked = !mine.skipped.includes(p.doc_id))
+  drawButtons()
+}
+function drawSets() {
+  $('sets').innerHTML = '<option value="">Choose</option>' + sets.map((s, n) =>
+    `<option value="${n}">${esc(s.name)} (${s.columns.length})</option>`).join('')
+}
+
+// ---------- table ----------
+const cellKey = (p, c) => `${p}-${c}`
+function drawTable() {
+  const j = jobs.extract, r = j?.result
+  if (!r?.papers.length) return draw('table', '')
+  draw('table', `<div class="scroll"><table><thead><tr><th>Paper</th>${r.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+    <tbody>${r.papers.map((p, i) => `<tr><th scope="row">${esc(p.title)}</th>${r.columns.map((_, k) => {
+      const c = p.cells[k]
+      if (!c) return '<td></td>'
+      if (c.status === 'not_reported') return '<td><span>Not found</span></td>'
+      const found = c.status === 'quote_verified'
+      return `<td><button data-cell="${cellKey(i, k)}" aria-pressed="${open === cellKey(i, k)}">${found
+        ? `${esc(c.value)}<small>page ${esc(c.pages)}${c.condition ? ', ' + esc(c.condition) : ''}</small>`
+        : `<span style="padding:0">${WORDS[c.status]}</span><small>see why</small>`}</button></td>`
+    }).join('')}</tr>`).join('')}</tbody></table></div>
+    <p class="soft small">Click a value to see its sentence in the paper. “Not confirmed” means the AI's answer failed a check, so it isn't shown as a fact.</p>
+    ${j.state === 'running' ? '' : '<button id="csv">Download for Excel</button>'}`)
+}
+function download() {
+  const r = jobs.extract.result, rows = [['Paper', 'Column', 'Value', 'Condition', 'Page', 'Sentence', 'Status', 'Reason']]
+  for (const p of r.papers) p.cells.forEach((c, k) => {
+    const ok = c.status === 'quote_verified'
+    rows.push([p.title, r.columns[k], ok ? c.value : '', ok ? c.condition : '', c.pages ? 'p. ' + c.pages : '', c.quote,
+               ok ? 'Checked' : WORDS[c.status], c.reason])
+  })
+  const text = rows.map(row => row.map(v => `"${String(v ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob(['\ufeff' + text], {type: 'text/csv'}))     // the mark lets Excel read °C
+  link.download = 'lattice-table.csv'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
+
+// ---------- reading the paper ----------
+function read(title, body, pdf, page, missing) {
+  $('r-title').textContent = title
+  const url = pdf && `/pdf/${encodeURIComponent(pdf)}?v=${Date.now()}#page=${Number(page)}&navpanes=0&view=FitH`
+  $('r-body').innerHTML = body + (url ? `<a href="${url}" target="_blank" style="color:var(--link)">Open in a new tab</a>` : `<p class="soft">${missing}</p>`)
+  const old = $('r-pdf'), frame = old.cloneNode()                // a new frame, or the viewer stays on the old page
+  frame.hidden = !url
+  if (url) frame.src = url; else frame.removeAttribute('src')
+  old.replaceWith(frame)
+  $('reader').hidden = false
+}
+function readCell(key) {
+  const [i, k] = key.split('-'), r = jobs.extract.result, p = r.papers[i], c = p.cells[k], ok = c.status === 'quote_verified'
+  open = key; drawTable()
+  read(p.title, `<p><b>${esc(r.columns[k])}:</b> ${ok ? esc(c.value) : `${WORDS[c.status]}. ${c.value ? `The AI suggested “${esc(c.value)}”, but: ` : ''}${esc(c.reason)}.`}</p>`
+    + c.parts.map(q => `<p><mark>${esc(q.text)}</mark> <span class="soft small">page ${esc(q.page)}</span></p>`).join(''),
+    c.parts.length ? p.pdf : null, c.parts[0]?.page,
+    !c.parts.length ? 'There is no sentence from the paper to show.' : p.finished ? 'The marked copy of this paper could not be made.'
+      : 'The marked copy appears when all columns of this paper are done. Click the value again then.')
+}
+function closeReader() { $('reader').hidden = true; $('r-pdf').removeAttribute('src'); open = null; drawTable() }
+
+// ---------- what the user does ----------
+function show(tab) {
+  if (mine.tab !== tab) closeReader()
+  mine.tab = tab; keep()
+  for (const t of ['ask', 'compare']) { $(t).hidden = t !== tab; $('tab-' + t).setAttribute('aria-selected', t === tab) }
+}
+$('tab-ask').onclick = () => show('ask')
+$('tab-compare').onclick = () => show('compare')
+for (const box of document.querySelectorAll('.question')) box.oninput = () => {   // one question, shared by both tabs
+  mine.question = box.value; keep()
+  for (const other of document.querySelectorAll('.question')) if (other !== box) other.value = box.value
+}
+$('ask-form').onsubmit = e => { e.preventDefault(); if (!busy()) { closeReader(); start('ask', {question: mine.question}) } }
+$('suggest-form').onsubmit = e => { e.preventDefault(); if (!busy()) start('suggest', {question: mine.question}) }
+$('own-form').onsubmit = e => {
+  e.preventDefault()
+  const name = $('own-name').value.trim(), unit = $('own-unit').value.trim(), about = $('own-about').value.trim()
+  if (!name) return $('own-name').focus()
+  addColumns([{name, description: about || name, unit: unit || null, kind: unit ? 'quantity' : 'text', allowed: []}], 'your own')
+  e.target.reset(); $('own-name').focus()
+}
+$('sets').onchange = e => {
+  const set = sets[e.target.value]
+  if (!set) return
+  mine.columns = []; addColumns(set.columns, 'saved')
+  if (!builtin.includes(set.name)) $('set-name').value = set.name
+  e.target.value = ''
+}
+$('save-form').onsubmit = e => {
+  e.preventDefault()
+  const name = $('set-name').value.trim()
+  if (!name) return $('set-name').focus()
+  if (builtin.includes(name)) return problem(`“${name}” is built in and can't be changed. Choose another name.`)
+  attempt(async () => {
+    sets = (await call('save', {name, columns: chosenColumns()})).sets
+    drawSets(); $('saved').textContent = `Saved as “${name}”.`
+  })
+}
+$('fill').onclick = () => { closeReader(); start('extract', {columns: chosenColumns(), doc_ids: chosenPapers()}) }
+$('all').onclick = () => { mine.skipped = []; keep(); delete drawn.papers; drawPapers() }
+$('none').onclick = () => { mine.skipped = papers.map(p => p.doc_id); keep(); delete drawn.papers; drawPapers() }
+$('r-close').onclick = closeReader
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('reader').hidden) closeReader() })
+document.addEventListener('change', e => {
+  const {col, paper} = e.target.dataset
+  if (col) mine.columns[col].on = e.target.checked
+  else if (paper) {
+    const id = papers[paper].doc_id
+    mine.skipped = mine.skipped.filter(d => d !== id).concat(e.target.checked ? [] : id)
+  } else return
+  keep(); drawButtons()
+})
+document.addEventListener('click', e => {
+  const b = e.target.closest('button')
+  if (!b) return
+  if ('stop' in b.dataset) start('stop', {})
+  else if (b.dataset.drop) { mine.columns.splice(b.dataset.drop, 1); keep(); drawColumns() }
+  else if (b.dataset.cell) readCell(b.dataset.cell)
+  else if (b.dataset.answer) {
+    const q = jobs.ask.result.quotes[b.dataset.answer]
+    read(q.title, `<p><mark>${esc(q.text)}</mark> <span class="soft small">page ${esc(q.pages)}</span></p>`, q.pdf, q.page,
+      'The marked copy of this paper could not be made.')
+  } else if (b.id === 'csv') download()
+})
+
+for (const box of document.querySelectorAll('.question')) box.value = mine.question
+show(mine.tab); drawColumns()
+attempt(async () => {
+  const state = await call('state')
+  ;({papers, sets, builtin} = state)
+  drawPapers(); drawSets()
+  follow(await call('jobs'))
+  problem(state.problem)
+})
+}
+</script>
+</body>
+</html>

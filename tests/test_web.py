@@ -1,0 +1,140 @@
+import json
+import threading
+import time
+
+import httpx
+import pytest
+from rag_helpers import FakeEmbedder, FakeLLM, make_pdf
+from test_answer import Ranker
+
+from lattice.config import Settings
+from lattice.ingest.indexer import index_documents
+from lattice.ingest.sources import FolderSource
+from lattice.retrieve.hybrid import Retriever
+from lattice.store.db import Store
+from lattice.store.vectors import MemoryVectorStore
+from lattice.web.jobs import Jobs
+from lattice.web.server import Api, make_server
+
+SENTENCE = "The maximum temperature of the cells reached 48 °C at 2C."
+REPLIES = {
+    "Verdict": {"sentence_says": "x", "answers": True},
+    "Suggestion": {"columns": [{"name": "Peak", "description": "peak temperature", "unit": "°C"}]},
+    "CellAnswer": {"quote": SENTENCE, "page": 1, "value": "48", "unit": "°C", "condition": None, "not_reported": False},
+}
+
+
+class LLM(FakeLLM):
+    """Answers by the kind of JSON asked for. `gate` can hold a reply back."""
+
+    gate = threading.Event()
+
+    def __enter__(self): return self
+    def __exit__(self, *_): pass
+
+    def generate(self, prompt, **options):
+        assert self.gate.wait(5)
+        reply = REPLIES.get(options["json_schema"]["title"], {"value_is": "a temperature", "fits": True})
+        self.replies = [json.dumps(reply)]
+        return super().generate(prompt, **options)
+
+
+@pytest.fixture
+def web(tmp_path):
+    LLM.gate.set()
+    settings = Settings(_env_file=None, index_dir=tmp_path / "index", columns_dir=tmp_path / "columns",
+                        answers_path=tmp_path / "answers.json",
+                        llm_base_url="http://127.0.0.1:9")
+    make_pdf(tmp_path / "pdf" / "a.pdf", [{"left": f"The module was tested. {SENTENCE} Then it cooled."}])
+    vectors, emb = MemoryVectorStore(), FakeEmbedder()
+
+    def retriever(settings, rerank):
+        return Retriever(Store(settings.index_dir / "lattice.db"), emb, vectors, Ranker())
+
+    store = Store(settings.index_dir / "lattice.db")
+    index_documents(FolderSource(tmp_path / "pdf").documents(), store, vectors, emb, source="folder")
+
+    jobs = Jobs(settings, llm=LLM, make_retriever=retriever, marked_dir=tmp_path / "marked", saved=tmp_path / "web.json")
+    server = make_server(Api(settings, jobs), 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with httpx.Client(base_url=f"http://127.0.0.1:{server.server_address[1]}") as client:
+        client.jobs, client.saved, client.settings = jobs, tmp_path / "web.json", settings
+        yield client
+    LLM.gate.set()
+    server.shutdown()
+    server.server_close()
+
+
+def finish(web, kind):
+    for _ in range(500):
+        job = web.get("/api/jobs").json()[kind]
+        if job["state"] != "running":
+            return job
+        time.sleep(0.01)
+    raise AssertionError("still running")
+
+
+def test_page_and_state(web):
+    assert "<title>Lattice</title>" in web.get("/").text
+    state = web.get("/api/state").json()
+    assert [p["title"] for p in state["papers"]] == ["a"]
+    assert [s["name"] for s in state["sets"]] == ["battery"]
+    assert "not running" in state["problem"]
+
+
+def test_ask_gives_the_sentence_and_a_marked_pdf(web):
+    assert web.post("/api/ask", json={"question": " "}).json() == {"error": "Type a question first."}
+    web.post("/api/ask", json={"question": "maximum temperature"})
+    job = finish(web, "ask")
+    assert job["error"] is None
+    [quote] = job["result"]["quotes"]
+    assert (quote["text"], quote["pages"]) == (SENTENCE, "1")
+    pdf = web.get(f"/pdf/{quote['pdf']}")
+    assert pdf.headers["content-type"] == "application/pdf" and pdf.content.startswith(b"%PDF")
+
+    LLM.gate.clear()                                              # the same question again needs no AI
+    web.post("/api/ask", json={"question": "Maximum temperature?"})
+    again = finish(web, "ask")
+    assert again["state"] == "done" and again["result"]["quotes"] == job["result"]["quotes"]
+
+
+def test_suggest_save_and_fill_the_table(web):
+    web.post("/api/suggest", json={"question": "how hot?"})
+    columns = finish(web, "suggest")["result"]
+    assert columns[0]["name"] == "Peak"
+
+    saved = web.post("/api/save", json={"name": "heat", "columns": columns}).json()
+    assert [s["name"] for s in saved["sets"]] == ["battery", "heat"]
+    assert web.post("/api/save", json={"name": "../x", "columns": columns}).status_code == 400
+
+    doc_ids = [p["doc_id"] for p in web.get("/api/state").json()["papers"]]
+    assert web.post("/api/extract", json={"columns": columns, "doc_ids": ["nope"]}).status_code == 400
+    web.post("/api/extract", json={"columns": columns, "doc_ids": doc_ids})
+    job = finish(web, "extract")
+    [paper] = job["result"]["papers"]
+    assert (job["done"], job["total"], paper["finished"]) == (1, 1, True)
+    assert paper["cells"][0]["quote"] == SENTENCE and paper["cells"][0]["value"] == "48 °C"
+    assert web.get(f"/pdf/{paper['pdf']}").status_code == 200
+
+    again = Jobs(web.settings, saved=web.saved)                   # the table is still there after a restart
+    assert again.last["extract"]["result"] == job["result"]
+
+
+def test_one_job_at_a_time_and_stop(web):
+    LLM.gate.clear()
+    columns = [{"name": n, "description": "temperature", "kind": "text"} for n in ("One", "Two")]
+    doc_ids = [p["doc_id"] for p in web.get("/api/state").json()["papers"]]
+    web.post("/api/extract", json={"columns": columns, "doc_ids": doc_ids})
+    assert "still busy" in web.post("/api/ask", json={"question": "x"}).json()["error"]
+    web.post("/api/stop", json={})
+    LLM.gate.set()
+    job = finish(web, "extract")
+    assert (job["state"], job["done"]) == ("stopped", 0)
+    web.post("/api/ask", json={"question": "maximum temperature"})   # and it works again
+    assert finish(web, "ask")["state"] == "done"
+
+
+def test_other_websites_are_refused(web):
+    assert web.get("/api/state", headers={"Host": "evil.example"}).status_code == 403
+    assert web.post("/api/ask", content='{"question": "x"}', headers={"Content-Type": "text/plain"}).status_code == 415
+    assert web.get("/pdf/..%2Fweb.json").status_code == 404

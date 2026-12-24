@@ -15,3 +15,6 @@ rag = ["pymupdf>=1.24", "fastembed>=0.10", "lancedb>=0.42", "numpy>=1.26"]
 
 [project.scripts]
 lattice = "lattice.__main__:main"
+
+[tool.setuptools.package-data]
+"lattice.web" = ["page.html"]

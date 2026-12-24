@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     index_dir: Path = Path("data/index")          # SQLite + LanceDB live here
     model_dir: Path = Path("data/models")         # downloaded embedding / reranker models
     papers_dir: Path = Path("data/papers")        # default folder for `lattice index --folder`
+    columns_dir: Path = Path("data/columns")      # column sets made with `lattice columns`
+    answers_path: Path = Path("data/answers.json")  # checked answers, kept for when a question is repeated
     embed_model: str = "BAAI/bge-small-en-v1.5"
     rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
     chunk_tokens: int = 400

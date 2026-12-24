@@ -33,7 +33,7 @@ def evaluate(retriever: Retriever, questions: list[EvalQuestion], *, mode: Mode,
     for q in questions:
         hits = retriever.search(q.question, k=depth, mode=mode, rerank=rerank)
         rank = next((i for i, h in enumerate(hits, start=1)
-                     if h.chunk.doc_id == q.doc_id and h.chunk.page_no == q.page), None)
+                     if h.chunk.doc_id == q.doc_id and q.page in h.chunk.pages), None)
         if rank is not None:
             reciprocal += 1.0 / rank
             hits_at_k += rank <= k

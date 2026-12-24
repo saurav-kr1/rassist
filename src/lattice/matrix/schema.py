@@ -10,7 +10,7 @@ class Column(BaseModel):
     description: str                     # used as the per-cell search query and in the prompt
     kind: Literal["quantity", "category", "text"]
     unit: str | None = None              # canonical unit for quantities
-    allowed: list[str] = []              # allowed values for categories
+    allowed: list[str] = []              # typical answers for categories (hints, not labels)
 
 
 BATTERY_COLUMNS = [
