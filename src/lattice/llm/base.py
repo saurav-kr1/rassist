@@ -11,7 +11,7 @@ class LLMReply(BaseModel):
 
 
 class LLMProvider(Protocol):
-    """Anything that can turn a prompt into an LLMReply (Ollama now, a cloud API later)."""
+    """Anything that can turn a prompt into an LLMReply (Ollama, Claude or OpenAI)."""
 
     model: str
 

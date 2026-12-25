@@ -9,6 +9,8 @@ from lattice.llm.base import LLMReply
 
 logger = logging.getLogger(__name__)
 
+MAX_JSON_TOKENS = 800          # a small model can get stuck repeating itself until the request times out
+
 
 class OllamaLLM:
     def __init__(
@@ -48,11 +50,14 @@ class OllamaLLM:
         }
         if json_schema is not None:
             body["format"] = json_schema      # Ollama constrains its output to this JSON schema
+            body["options"]["num_predict"] = MAX_JSON_TOKENS
         logger.debug("LLM call: model=%s, temperature=%s", self.model, temperature)
 
         started = time.perf_counter()
         try:
             response = self._http.post("/api/chat", json=body)
+        except httpx.ReadTimeout as error:
+            raise LLMUnavailable("The AI took too long to reply") from error
         except httpx.TransportError as error:
             raise LLMUnavailable(
                 "Could not reach Ollama. Is it running? Try: ollama list"

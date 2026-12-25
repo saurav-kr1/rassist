@@ -11,8 +11,11 @@ CHAR_MAP = {
     "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
     "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'",
     "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2033": '"',
+    "\u00ba": "\u00b0", "\u02da": "\u00b0",              # look-alikes of the degree sign
     "\u00ad": "",                                       # soft hyphen
 }
+
+SUPERSCRIPTS = dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-"))      # "m²" -> "m^(2)", as pdf.py writes raised text
 
 
 def normalise(raw: str) -> tuple[str, list[int]]:
@@ -39,6 +42,13 @@ def normalise(raw: str) -> tuple[str, list[int]]:
                 if j < n and raw[j].islower():
                     i = j
                     continue
+        if ch in SUPERSCRIPTS:
+            emit("^(", i)
+            while i < n and raw[i] in SUPERSCRIPTS:
+                emit(SUPERSCRIPTS[raw[i]], i)
+                i += 1
+            emit(")", i - 1)
+            continue
         if ch in LIGATURES:
             emit(LIGATURES[ch], i)
         elif ch in CHAR_MAP:

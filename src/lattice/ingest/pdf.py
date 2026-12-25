@@ -15,10 +15,13 @@ from lattice.ingest.models import Block, ParsedPage, ParsedPdf
 SYMBOL_MAP = {
     "AdvPSSym": {"\x03": "°", "\x02": "©"},
     "AdvP4C4E74": {"\x01": "°", "\x02": "·"},
+    "AdvP586B": {"2": "\u2212", "3": "×", "6": "±"},   # digits drawn as signs: "60.5" is printed ±0.5
 }
 MATH_FONTS = ("CMEX", "CMSY", "CMMI", "SourceSansRoman")   # equation fonts: hidden codes are expected
 PRIMES = {"′", "″", "'", "°"}                                # never treat these as superscripts
 CITATION = re.compile(r"[\d,\s–\-]+")                         # superscript like 26, 3,4 or 5–7
+# What can carry a raised 2, 3 or 4 as a power: a length unit or a single letter (m, s, R, x), but not "2C".
+POWER_BASE = re.compile(r"(?:(?<![^\W\d_])(?:[mckdnuµμ]m|ft)|(?<![^\W_])[^\W\d_]|\d\s?m)$")
 REFERENCES = re.compile(
     r"^\s*(?:\d+\.?|[IVX]+\.)?\s*(references|bibliography|literature cited|references and notes)\s*$",
     re.IGNORECASE,
@@ -34,9 +37,11 @@ def span_texts(line: dict) -> str:
     def close_sup() -> None:
         nonlocal sup
         if sup:
-            before = "".join(parts).rstrip()[-1:]
-            # "...cooling^(26)" is a citation: drop it. "10^(-3)" is an exponent: keep it.
-            if not (CITATION.fullmatch(sup) and not before.isdigit()):
+            before = "".join(parts).rstrip()
+            # "...cooling^(26)" is a citation: drop it. "10^(-3)", "s^(-1)" and "m^(2)" are powers: keep them.
+            power = (before[-1:].isdigit() or re.fullmatch(r"[-–]\d", sup)
+                     or (sup in ("2", "3", "4") and POWER_BASE.search(before)))
+            if power or not CITATION.fullmatch(sup):
                 parts.append("^(" + sup + ")")
             sup = ""
 
@@ -56,11 +61,22 @@ def span_texts(line: dict) -> str:
 
 def block_text(block: dict) -> str:
     text = "\n".join(span_texts(line) for line in block["lines"])
-    text = re.sub(r"\^\(\s*[◦∘°]\s*\)", "°", text)                    # raised degree ^(◦) -> °
-    text = re.sub(r"[◦∘](?=\s?[CF]\b)", "°", text)                    # ◦C -> °C
-    text = re.sub(r"(\d\s?)[\x00-\x08\x0b-\x1f\ue000-\uf8ff](\s?[CF]\b)", r"\1°\2", text)
+    text = re.sub(r"\^\(\s*[◦∘°º˚]\s*\)", "°", text)                  # raised degree ^(◦) -> °
+    text = re.sub(r"(?<=\d)(\s?)\^\([oO0]\)(?=\s?[CF]\b)", r"\1°", text)   # raised letter o or zero
+    text = re.sub(r"[◦∘º˚](?=\s?[CF]\b)", "°", text)                  # ◦C -> °C
+    text = re.sub(r"(?<=\d)(\s?)o(?=[CF]\b)", r"\1°", text)          # 45 oC
+    text = re.sub(r"(\d\s?)[\x00-\x08\x0b-\x1f\ue000-\uf8ff\ufffd](\s?[CF]\b)", r"\1°\2", text)
     text = re.sub(r"[\x00-\x08\x0b-\x1f\ue000-\uf8ff]", "", text)    # leftover invisible characters
     return text.strip()
+
+
+def font_size(block: dict) -> float:
+    """The size most of the block's characters are printed in."""
+    sizes = collections.Counter()
+    for line in block["lines"]:
+        for span in line["spans"]:
+            sizes[round(span["size"], 1)] += len(span["text"])
+    return sizes.most_common(1)[0][0]
 
 
 def column_of(x0: float, x1: float, width: float, gap: float = 10) -> str:
@@ -136,7 +152,7 @@ def unknown_symbols(doc) -> dict[str, int]:
                         continue
                     known = SYMBOL_MAP.get(s["font"], {})
                     for ch in s["text"]:
-                        if (ord(ch) < 32 or 0xE000 <= ord(ch) <= 0xF8FF) and ch not in known:
+                        if (ord(ch) < 32 or 0xE000 <= ord(ch) <= 0xF8FF or ch == "\ufffd") and ch not in known:
                             unknown[s["font"]] = unknown.get(s["font"], 0) + 1
     return unknown
 
@@ -155,7 +171,8 @@ def parse_pdf(path: Path) -> ParsedPdf:
                 text = block_text(b)
                 if text:
                     x0, y0, x1, y1 = b["bbox"]
-                    blocks.append(Block(text=text, bbox=(x0, y0, x1, y1), col=column_of(x0, x1, width)))
+                    blocks.append(Block(text=text, bbox=(x0, y0, x1, y1), col=column_of(x0, x1, width),
+                                        size=font_size(b)))
             pages.append(blocks)
             heights.append(height)
         unknown = {f: n for f, n in unknown_symbols(doc).items() if n > 5}
