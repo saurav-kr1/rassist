@@ -21,7 +21,7 @@ from lattice.trust.fit import check_fit
 from lattice.trust.quote import QuoteCheck, QuotePart, check_quote
 from lattice.trust.value import find_value, numbers_with_unit
 
-PROMPT_VERSION = "extract-v5"
+PROMPT_VERSION = "extract-v7"
 MAX_READ = 6                           # sentences (with their neighbours) the LLM reads for one cell
 MIN_READ = 2                           # read even if they look unlikely, before saying "not reported"
 MAX_SOURCES = 3                        # places kept for one value
@@ -36,8 +36,11 @@ SYSTEM = (
     "Copy each value exactly as printed: a number or a few words, not a sentence. unit: as printed, or null. "
     "condition: the words of the passage, copied exactly, that say when or for what this value holds, such as "
     "the method, material or rate (at most 8 words), or null. List only what the column asks for. If the passage states no such "
-    "value, return an empty list. Never guess."
+    "value, return an empty list. Never guess. A passage often states several: list each one separately, also those "
+    "in a list or joined by 'and'."
 )
+AGAIN = ("\n\nAlready listed: {}\nRead the passage again. List only the other values it states for this column, "
+         "or an empty list if there are none.")
 
 # "Rao et al. [7] found ...": the sentence reports another paper.
 CITES = re.compile(r"\bet al\b|\[\d+(?:\s*[-,–]\s*\d+)*\]")
@@ -118,9 +121,6 @@ def build_prompt(column: Column, passage: str) -> str:
     spec = f"Column: {column.name}\nMeaning: {column.description}\n"
     if column.unit:
         spec += f"Usual unit: {column.unit}\n"
-    if column.allowed:
-        kinds = ", ".join(a for a in column.allowed if a != "other")
-        spec += f"Kinds of answer: {kinds}, or similar. Use the paper's own words.\n"
     return f"{spec}\nPassage: {passage}\n\nReturn the JSON object."
 
 
@@ -137,14 +137,12 @@ def extract_cell(llm: LLMProvider, retriever: Retriever, store: Store, doc_id: s
             continue
         cell.evidence.append(f"p{quote.page_label}")
         about = f"{column.name} {column.description}"
-        try:
-            listed = generate_json(llm, build_prompt(column, quote.printed), ListedValues, system=SYSTEM, retries=1).values
-        except StructuredOutputError:                         # one unreadable reply must not lose the other values
-            listed = []
-        listed = [v for v in listed if v.value.strip().casefold() not in EMPTY]
+        listed = _list_values(llm, column, quote.printed)
         if not any(find_value(v.value, quote.printed) for v in listed):        # small models overlook some numbers
             listed += [ListedValue(value=number, unit=None, condition=None)
                        for number in numbers_with_unit(quote.printed, column.unit, about)[:MAX_NUMBERS]]
+        listed += [ListedValue(value=group, unit=None, condition=None) for group in column.groups      # and some names
+                   if find_value(group, quote.printed) and not any(find_value(group, v.value) for v in listed)]
         here = set()                                          # the LLM may list a value twice
         for item in listed:
             printed = find_value(item.value, quote.printed, unit=item.unit, expected=column.unit, about=about)
@@ -171,6 +169,22 @@ def extract_cell(llm: LLMProvider, retriever: Retriever, store: Store, doc_id: s
         value.sources.sort(key=lambda s: s.cites_other_work)
     cell.values = sorted(found.values(), key=lambda v: v.cites_other_work)      # the paper's own results first
     return cell
+
+
+def _list_values(llm: LLMProvider, column: Column, passage: str) -> list[ListedValue]:
+    """What the LLM lists. For words it is asked twice: small models often stop after the first of several."""
+    prompt, listed = build_prompt(column, passage), []
+    for _ in range(1 if column.kind == "quantity" else 2):
+        ask = prompt + (AGAIN.format("; ".join(v.value for v in listed)) if listed else "")
+        try:
+            new = generate_json(llm, ask, ListedValues, system=SYSTEM, retries=1).values
+        except StructuredOutputError:                         # one unreadable reply must not lose the other values
+            break
+        new = [v for v in new if v.value.strip().casefold() not in EMPTY]
+        if not new:
+            break
+        listed += new
+    return listed
 
 
 def same_value_key(shown: str, column: str = "") -> str:

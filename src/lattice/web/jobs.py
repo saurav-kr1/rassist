@@ -16,12 +16,11 @@ from lattice.errors import LatticeError
 from lattice.llm.ollama import OllamaLLM
 from lattice.matrix.columns import suggest_columns
 from lattice.matrix.extract import Cell, extract_cell
+from lattice.matrix.group import pick_group, suggest_groups
 from lattice.matrix.schema import Column
 from lattice.trust.highlight import highlight_quotes
 
 logger = logging.getLogger(__name__)
-
-KINDS = ("ask", "suggest", "extract")
 
 
 class Stopped(Exception):
@@ -76,6 +75,21 @@ class Jobs:
                     job["seconds"] = time.time() - job["started"]
                     job["stopping"] = self._stop.is_set()
             return json.loads(json.dumps(self.last))
+
+    def set_group(self, table: str, paper: int, column: int, value: int, group: str | None) -> None:
+        """The user's own choice of group for one value."""
+        with self._lock:
+            job = self.last.get("extract", {})
+            try:
+                if job["id"] != table or min(paper, column, value) < 0:
+                    raise KeyError(table)
+                found = job["result"]["papers"][paper]["cells"][column]["values"][value]
+                if group is not None and group not in job["result"]["columns"][column]["groups"]:
+                    raise KeyError(group)
+            except (KeyError, IndexError) as error:
+                raise LatticeError("The table has changed. Reload the page and try again.") from error
+            found.update(group=group, group_by="you")
+        self._save()
 
     # ---------- the worker thread ----------
 
@@ -156,7 +170,7 @@ class Jobs:
     def _extract(self, job: dict, columns: list[Column], doc_ids: list[str]) -> None:
         papers: list[dict] = []
         self._set(job, total=len(columns) * len(doc_ids),
-                  result={"columns": [c.name for c in columns], "papers": papers})
+                  result={"columns": [c.model_dump() for c in columns], "papers": papers})
         retriever = self._open(job)
         store = retriever.store
         with self._llm() as real:
@@ -178,6 +192,8 @@ class Jobs:
                         else:
                             shown = _show(cell)
                             quotes += cell.marks()
+                            for value in shown["values"]:
+                                self._sort(llm, column, value)
                         with self._lock:
                             paper["cells"].append(shown)
                             job["done"] += 1
@@ -186,6 +202,55 @@ class Jobs:
                     with self._lock:
                         paper.update(pdf=pdf, finished=True)
                     self._save()
+
+    def _names(self, job: dict, column: Column) -> None:
+        """Suggest group names, from the values in the table if it has this column."""
+        self._set(job, message=f"Thinking of groups for “{column.name}”")
+        values = [v["value"] for c, v in self._table_values() if c["name"].casefold() == column.name.casefold()]
+        with self._llm() as llm:
+            groups = suggest_groups(_WatchedLLM(llm, self._check_stop), column, values)
+        self._set(job, result={"column": column.name, "groups": groups})
+
+    def _group(self, job: dict, columns: list[Column]) -> None:
+        """Sort the values of the filled table again, after the user changed the group names of `columns`."""
+        new = {c.name.casefold(): c.groups for c in columns}
+        with self._lock:
+            waiting = []
+            for spec, value in self._table_values():
+                groups = new.get(spec["name"].casefold())
+                if groups is None or value.get("group_by") == "you" and value["group"] in (None, *groups):
+                    continue                                  # the user's own choice stays while its group exists
+                value.update(group=None, group_by=None)
+                if groups:
+                    waiting.append((Column(**spec | {"groups": groups}), value))
+            for spec in self.last["extract"]["result"]["columns"]:
+                spec["groups"] = new.get(spec["name"].casefold(), spec["groups"])
+        self._set(job, total=len(waiting), message="Sorting the values into groups")
+        with self._llm() as real:
+            llm = _WatchedLLM(real, self._check_stop)
+            for column, value in waiting:
+                self._check_stop()
+                self._sort(llm, column, value)
+                self._set(job, done=job["done"] + 1)
+
+    def _sort(self, llm, column: Column, value: dict) -> None:
+        """Give one value its group. If that fails it stays "not sorted", and the value itself is kept."""
+        if not column.groups:
+            return
+        try:
+            pick = pick_group(llm, column, value["value"], value["sources"][0]["quote"])
+        except LatticeError as error:
+            logger.warning("Could not sort %r: %s", value["value"], error)
+            return
+        with self._lock:
+            if pick and value["group_by"] != "you":           # the user may have chosen meanwhile
+                value.update(group=pick.group, group_by=pick.by)
+
+    def _table_values(self) -> list[tuple[dict, dict]]:
+        """(column, value) for every value in the last table."""
+        table = self.last.get("extract", {}).get("result") or {"columns": [], "papers": []}
+        return [(column, value) for paper in table["papers"]
+                for column, cell in zip(table["columns"], paper["cells"]) for value in cell["values"]]
 
     def _mark(self, store, doc_id: str, name: str, quotes: list) -> str | None:
         """Save the highlighted copy; its file name, or None if that failed (e.g. the PDF was moved)."""
@@ -201,16 +266,19 @@ class Jobs:
     def _save(self) -> None:
         if self._saved:
             try:
-                self._saved.parent.mkdir(parents=True, exist_ok=True)
-                self._saved.write_text(json.dumps(self.snapshot()), encoding="utf-8")
+                with self._lock:                              # the worker and the web server both save
+                    self._saved.parent.mkdir(parents=True, exist_ok=True)
+                    self._saved.write_text(json.dumps(self.snapshot()), encoding="utf-8")
             except OSError as error:
                 logger.warning("Could not save the results: %s", error)
 
     def _load(self) -> dict:
         try:
             last = json.loads(self._saved.read_text(encoding="utf-8")) if self._saved else {}
-            for paper in (last.get("extract", {}).get("result") or {}).get("papers", []):
+            table = last.get("extract", {}).get("result") or {"papers": []}
+            for paper in table["papers"]:
                 paper["cells"] = [_one_value_cell(c) for c in paper["cells"]]
+            table["columns"] = [_column(c, table["papers"], k) for k, c in enumerate(table.get("columns", []))]
         except (OSError, ValueError, KeyError):               # none yet, or damaged: start empty
             return {}
         for job in last.values():
@@ -223,11 +291,23 @@ def _show(cell: Cell) -> dict:
     """What the page needs of a cell."""
     return {"status": cell.status,
             "reason": "; ".join(dict.fromkeys(f"“{r.value}”: {r.reason}" for r in cell.rejected)) if not cell.values else "",
-            "values": [{"value": v.shown, "condition": v.condition or "", "pages": v.pages, "cites": v.cites_other_work,
+            "values": [{"value": v.shown, "group": None, "group_by": None, "condition": v.condition or "", "pages": v.pages, "cites": v.cites_other_work,
                         "sources": [{"quote": s.check.printed, "pages": s.check.page_label,
                                      "page": s.check.parts[0].page_no, "condition": s.condition or "",
                                      "cites": s.cites_other_work} for s in v.sources]}
                        for v in cell.values]}
+
+
+def _column(old: dict | str, papers: list[dict], k: int) -> dict:
+    """Column `k` of a saved table. Before groups, only its name was saved: tell its kind from its values."""
+    if isinstance(old, dict):
+        return old
+    values = [v for p in papers for c in p["cells"][k:k + 1] for v in c["values"]]
+    for value in values:
+        value.update(group=None, group_by=None)
+    numbers = sum(any(ch.isdigit() for ch in v["value"]) for v in values)
+    kind = "quantity" if numbers > len(values) / 2 else "text"
+    return Column(name=old, description=old, kind=kind).model_dump()
 
 
 def _one_value_cell(old: dict) -> dict:

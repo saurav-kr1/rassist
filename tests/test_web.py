@@ -127,9 +127,48 @@ def test_a_table_saved_before_several_values_still_opens(web):
            "parts": [{"page": 1, "text": "TEC works."}]}
     missing = {"status": "not_reported", "value": "not reported", "condition": None, "reason": "", "pages": "", "quote": "", "parts": []}
     failed = {"status": "failed", "reason": "too slow"}
-    web.saved.write_text(json.dumps({"extract": {"state": "done", "result": {"papers": [{"cells": [old, missing, failed]}]}}}))
-    cells = Jobs(web.settings, saved=web.saved).last["extract"]["result"]["papers"][0]["cells"]
+    web.saved.write_text(json.dumps({"extract": {"state": "done", "result": {
+        "columns": ["Cooling", "B", "C"], "papers": [{"cells": [old, missing, failed]}]}}}))
+    table = Jobs(web.settings, saved=web.saved).last["extract"]["result"]
+    cells = table["papers"][0]["cells"]
+    assert (table["columns"][0]["name"], table["columns"][0]["groups"], cells[0]["values"][0]["group"]) == ("Cooling", [], None)
     assert [[v["value"] for v in c["values"]] for c in cells] == [["TEC"], [], []]
+
+
+def test_values_are_sorted_into_groups_and_the_user_can_change_them(web):
+    column = {"name": "Limit", "description": "temperature limit", "kind": "text", "groups": ["48 °C", "Hot"]}
+    doc_ids = [p["doc_id"] for p in web.get("/api/state").json()["papers"]]
+    assert web.post("/api/group", json={"columns": [column]}).json() == {"error": "Fill the table first."}
+    web.post("/api/extract", json={"columns": [column], "doc_ids": doc_ids})
+    table = finish(web, "extract")
+
+    def value():
+        return web.get("/api/jobs").json()["extract"]["result"]["papers"][0]["cells"][0]["values"][0]
+
+    assert (value()["value"], value()["group"], value()["group_by"]) == ("48 °C", "48 °C", "code")
+    counted = web.post("/api/count", json={"rows": 0}).json()
+    assert [len(row[0]["counted"]) for row in counted["cells"]] == [1, 0]
+    assert web.post("/api/count", json={"rows": "0"}).status_code == 400
+
+    def sort(*groups):
+        web.post("/api/group", json={"columns": [column | {"groups": groups}]})
+        assert finish(web, "group")["state"] == "done"
+        return value()["group"], value()["group_by"]
+
+    REPLIES["GroupPick"] = {"value_is": "x", "group": "Warm"}
+    assert sort("Hot", "Warm") == ("Warm", "ai")
+    place = {"table": table["id"], "paper": 0, "column": 0, "value": 0}
+    assert web.post("/api/choose", json=place | {"group": "Hot"}).status_code == 200
+    assert web.post("/api/choose", json=place | {"group": "Icy"}).status_code == 400
+    assert web.post("/api/choose", json=place | {"group": "Hot", "table": "old"}).status_code == 400
+    assert sort("Hot", "Warm", "Cold") == ("Hot", "you")          # the user's choice stays
+    assert sort("Warm") == ("Warm", "ai")                         # until its group is gone
+    assert sort() == (None, None)
+    assert value()["value"] == "48 °C"
+
+    REPLIES["Names"] = {"groups": ["Warm", "Other"]}
+    web.post("/api/names", json={"column": column})
+    assert finish(web, "names")["result"] == {"column": "Limit", "groups": ["48 °C", "Hot", "Warm"]}
 
 
 def test_one_job_at_a_time_and_stop(web):

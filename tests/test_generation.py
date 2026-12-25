@@ -91,6 +91,7 @@ def cell_of(tmp_path, pages, column, replies, **options):
 
 
 PEAK = Column(name="Maximum temperature", description="highest battery temperature reached", kind="quantity", unit="\u00b0C")
+COOLING = Column(name="Cooling method", description="how the battery is cooled, a cooling method", kind="text")
 AIR = "With forced air cooling the maximum temperature reached 77.5 \u00b0C at 2.5C."
 PCM = "With PCM cooling the maximum temperature reached 92.1 \u00b0C at 2.5C."
 
@@ -128,7 +129,7 @@ def test_only_checked_values_are_in_the_cell(tmp_path):
                                                  "C is a unit of discharge rate, but the column needs \u00b0C"]
     assert sum("Value: " in p for p in llm.prompts) == 1                       # code rejects those without the AI
 
-    wrong_kind, _ = cell_of(tmp_path / "b", [AIR], BATTERY_COLUMNS[1], {"forced air": listed(("77.5", None, None))}, bad="77.5")
+    wrong_kind, _ = cell_of(tmp_path / "b", [AIR], COOLING, {"forced air": listed(("77.5", None, None))}, bad="77.5")
     assert wrong_kind.values == [] and wrong_kind.status == "unverified"
     assert wrong_kind.rejected[0].reason == "may not answer the column: something else"
 
@@ -152,8 +153,33 @@ def test_a_number_the_ai_overlooks_is_found_by_code_but_still_checked(tmp_path):
     assert [r.value for r in cell.rejected] == ["9.3 \u00b0C"] and len(llm.prompts) == 3
 
 
+def test_the_ai_is_asked_again_for_words_it_left_out(tmp_path):
+    text = "The cooling method of the battery uses heat pipes, hydrogels and paraffin."
+
+    class Forgetful(CellLLM):
+        def generate(self, prompt, **options):
+            forgot = "Already listed: heat pipes\n" in prompt
+            self.by_text = {"battery": listed(("hydrogels", None, None), ("wax", None, None)) if forgot else listed(("heat pipes", None, None))}
+            return super().generate(prompt, **options)
+
+    store, emb, vec = Store(tmp_path / "c.db"), FakeEmbedder(), MemoryVectorStore()
+    chunks = save(store, "a", [text])
+    vec.add("a", [c.chunk_id for c in chunks], emb.embed_passages([c.text for c in chunks]))
+    retriever = Retriever(store, emb, vec, FakeReranker())
+    cell = extract_cell(Forgetful({}), retriever, store, "a", COOLING)
+    assert [v.value for v in cell.values] == ["heat pipes", "hydrogels"]
+    assert [x.reason for x in cell.rejected] == ["value not in quote"]           # what it adds is checked like the rest
+
+
+def test_a_group_the_ai_overlooks_is_found_by_code_but_still_checked(tmp_path):
+    column = COOLING.model_copy(update={"groups": ["Forced air", "PCM", "Spray"]})
+    cell, _ = cell_of(tmp_path, [AIR, PCM], column, {}, bad="PCM")
+    assert [v.value for v in cell.values] == ["forced air"]
+    assert [x.value for x in cell.rejected] == ["PCM"]
+
+
 def test_an_unreadable_reply_does_not_lose_the_other_values(tmp_path):
-    cell, _ = cell_of(tmp_path, [AIR, PCM], BATTERY_COLUMNS[1], {"forced air": "broken", "PCM": listed(("PCM cooling", None, None))})
+    cell, _ = cell_of(tmp_path, [AIR, PCM], COOLING, {"forced air": "broken", "PCM": listed(("PCM cooling", None, None))})
     assert [v.value for v in cell.values] == ["PCM cooling"]
 
 
@@ -195,9 +221,10 @@ def test_one_failed_cell_does_not_lose_the_others(setup, tmp_path, monkeypatch, 
         def generate(self, prompt, **options):
             if "Column: Chemistry" in prompt:
                 raise LLMUnavailable("The AI took too long to reply")
+            self.replies = ['{"values": []}' if "Passage: " in prompt else '{"value_is": "x", "fits": true}']
             return super().generate(prompt, **options)
 
-    monkeypatch.setattr("lattice.llm.ollama.OllamaLLM", lambda: LLM(*['{"values": []}'] * 20))
+    monkeypatch.setattr("lattice.llm.ollama.OllamaLLM", LLM)
     monkeypatch.setattr(rag, "make_retriever", lambda *a, **k: retriever)
     parser = argparse.ArgumentParser()
     cli_rag.add_commands(parser.add_subparsers(dest="command"))
@@ -205,4 +232,4 @@ def test_one_failed_cell_does_not_lose_the_others(setup, tmp_path, monkeypatch, 
     cli_rag.run(parser.parse_args(["extract", "--no-highlight", "--csv", str(out)]), Settings(_env_file=None))
     assert "failed (The AI took too long" in capsys.readouterr().out
     text = out.read_text(encoding="utf-8-sig")
-    assert text.count("failed") == 1 and len(text.strip().splitlines()) == 5 and "not_reported" in text
+    assert text.count("failed") == 1 and all(f",{c.name}," in text for c in BATTERY_COLUMNS) and "quote_verified" in text

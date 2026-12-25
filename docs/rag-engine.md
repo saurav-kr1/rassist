@@ -35,7 +35,17 @@ lattice eval eval/questions.jsonl         # recall@5 and MRR for each search mod
 marked in yellow. `ask` finds likely sentences with the fast reranker and shows only those the LLM has checked; checked answers are kept in `data/answers.json` for repeated questions. In `ask`, an answer also includes the sentences beside it that are about the question. A sentence that runs over a page break is cited as `4-5` and marked on both pages.
 
 A cell holds every checked value the paper gives for the column, each with its condition and page(s). Values from a sentence
-that cites another paper are marked, and listed last.
+that cites another paper are marked, and listed last. For words the LLM is asked twice, as it often stops after the
+first of several, and code adds any group name printed in the sentences it read. These get the same checks. Values can still
+be missed.
+
+On the page, a column of words can have groups, such as "Forced air" and "Immersion", so that papers using different words
+for the same thing can be counted together. Code sorts the values that match a name, the LLM sorts the rest (only into a
+name from the list, or none), and you can change any of them. A group is a label: the paper's own words stay beside it.
+
+"Count the papers" then shows how many papers are in each group, or in each pair of groups from two columns, using code
+only. A paper whose only values come from sentences citing other work is not counted. "None found" means Lattice did
+not find it, not that it is missing from the papers.
 
 Re-running `lattice index` only processes new or changed PDFs and removes deleted ones.
 
@@ -48,7 +58,7 @@ Re-running `lattice index` only processes new or changed PDFs and removes delete
 | `retrieve/` | embeddings, hybrid search with Reciprocal Rank Fusion, reranking, per-cell retrieval |
 | `llm/` | Ollama client and JSON output validated by pydantic |
 | `answer/` | the exact sentences that answer a question |
-| `matrix/` | columns and cell extraction |
+| `matrix/` | columns, cell extraction, groups and counting papers |
 | `web/` | the browser page and the small server behind it |
 | `trust/` | quote, value, unit and fit checks; highlighted PDF copies |
 

@@ -14,6 +14,7 @@ from lattice import rag
 from lattice.config import Settings
 from lattice.errors import LatticeError
 from lattice.matrix import columns as sets
+from lattice.matrix.count import count_papers
 from lattice.matrix.schema import COLUMN_SETS, Column
 from lattice.web.jobs import Jobs
 
@@ -80,6 +81,30 @@ class Api:
     def save(self, body: dict) -> dict:
         sets.save_columns(self.settings.columns_dir, str(body.get("name", "")).strip(), _columns(body))
         return {"sets": self._sets()}
+
+    def names(self, body: dict) -> dict:
+        return self._start("names", column=_columns({"columns": [body.get("column")]})[0])
+
+    def group(self, body: dict) -> dict:
+        if not (self.jobs.last.get("extract") or {}).get("result"):
+            raise LatticeError("Fill the table first.")
+        return self._start("group", columns=_columns(body))
+
+    def choose(self, body: dict) -> dict:
+        try:
+            place = [int(body[k]) for k in ("paper", "column", "value")]
+            group = None if body["group"] is None else str(body["group"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise LatticeError("This group can't be read.") from error
+        self.jobs.set_group(str(body.get("table")), *place, group)
+        return self.jobs.snapshot()
+
+    def count(self, body: dict) -> dict:
+        table = (self.jobs.snapshot().get("extract") or {}).get("result")
+        rows, across = body.get("rows"), body.get("across")
+        if not table or type(rows) is not int or type(across) not in (int, type(None)):
+            raise LatticeError("Fill the table and choose a column first.")
+        return count_papers(table, rows, across)
 
     def stop(self, body: dict) -> dict:
         self.jobs.stop()
@@ -152,7 +177,8 @@ def make_server(api: Api, port: int) -> ThreadingHTTPServer:
             # Another site can't send this type without the browser asking us first, and we never agree.
             if self.headers.get("Content-Type") != "application/json":
                 return self._json({"error": "Expected JSON"}, 415)
-            actions = {f"/api/{a.__name__}": a for a in (api.ask, api.suggest, api.extract, api.save, api.stop)}
+            actions = {f"/api/{a.__name__}": a for a in (
+                api.ask, api.suggest, api.names, api.extract, api.group, api.choose, api.count, api.save, api.stop)}
             try:
                 size = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(size)) if 0 < size <= MAX_BODY else {}
