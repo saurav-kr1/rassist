@@ -20,7 +20,7 @@ def count_papers(table: dict, rows: int, across: int | None = None) -> dict:
         raise LatticeError("Choose columns that have groups.")
     placed, left_out = [], []
     for i, paper in enumerate(table["papers"]):
-        found = [_groups_of(paper, i, k) for k in chosen]
+        found = [groups_of(paper, i, k) for k in chosen]
         missing = [(k, _why_missing(paper, k)) for k, groups in zip(chosen, found) if not groups]
         placed.append(found)
         left_out += [{"paper": i, "column": k, "why": why} for k, why in missing]
@@ -43,7 +43,7 @@ def count_papers(table: dict, rows: int, across: int | None = None) -> dict:
             "cells": [[cell(row, name) for name in names_across] if names_across else [cell(row)] for row in names(0)]}
 
 
-def _groups_of(paper: dict, i: int, k: int) -> dict[str, list[tuple[str, bool]]]:
+def groups_of(paper: dict, i: int, k: int) -> dict[str, list[tuple[str, bool]]]:
     """group -> [(place of the value in the table, whether it may be from other work)]"""
     found: dict[str, list[tuple[str, bool]]] = {}
     for n, value in enumerate(paper["cells"][k]["values"] if k < len(paper["cells"]) else []):

@@ -14,6 +14,7 @@ from lattice import rag
 from lattice.config import Settings
 from lattice.errors import LatticeError
 from lattice.matrix import columns as sets
+from lattice.matrix.arrange import arrange
 from lattice.matrix.count import count_papers
 from lattice.matrix.schema import COLUMN_SETS, Column
 from lattice.web.jobs import Jobs
@@ -94,9 +95,10 @@ class Api:
         try:
             place = [int(body[k]) for k in ("paper", "column", "value")]
             group = None if body["group"] is None else str(body["group"])
+            by = None if body.get("by") is None else int(body["by"])
         except (KeyError, TypeError, ValueError) as error:
             raise LatticeError("This group can't be read.") from error
-        self.jobs.set_group(str(body.get("table")), *place, group)
+        self.jobs.set_group(str(body.get("table")), *place, group, by)
         return self.jobs.snapshot()
 
     def count(self, body: dict) -> dict:
@@ -105,6 +107,12 @@ class Api:
         if not table or type(rows) is not int or type(across) not in (int, type(None)):
             raise LatticeError("Fill the table and choose a column first.")
         return count_papers(table, rows, across)
+
+    def arrange(self, body: dict) -> dict:
+        table = (self.jobs.snapshot().get("extract") or {}).get("result")
+        if not table or type(body.get("by")) is not int:
+            raise LatticeError("Fill the table and choose a column first.")
+        return {"places": arrange(table, body["by"])}
 
     def stop(self, body: dict) -> dict:
         self.jobs.stop()
@@ -178,7 +186,8 @@ def make_server(api: Api, port: int) -> ThreadingHTTPServer:
             if self.headers.get("Content-Type") != "application/json":
                 return self._json({"error": "Expected JSON"}, 415)
             actions = {f"/api/{a.__name__}": a for a in (
-                api.ask, api.suggest, api.names, api.extract, api.group, api.choose, api.count, api.save, api.stop)}
+                api.ask, api.suggest, api.names, api.extract, api.group, api.choose, api.count, api.arrange,
+                api.save, api.stop)}
             try:
                 size = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(size)) if 0 < size <= MAX_BODY else {}

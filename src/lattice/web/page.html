@@ -72,6 +72,7 @@ td small.same{font-size:15px;color:var(--ink)}
 td label{display:flex;align-items:center;gap:6px;padding:0 12px 10px;font-size:13px;color:var(--soft)}
 td label select{min-height:32px;padding:2px 6px;font-size:14px;color:var(--ink);border-color:var(--line)}
 td label+button{border-top:1px solid var(--line)}th button.text{display:block;padding:4px 0;margin:0;min-height:0;font-size:13px}
+.belongs{flex-wrap:wrap}.belongs select{flex:1 1 130px}#view{margin-top:20px}#view button[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
 #counts td button b{font-size:18px}#counts td.zero{background:var(--zone)}
 #reader{flex:0 0 46%;border-left:1px solid var(--line);display:flex;flex-direction:column;background:var(--bg)}
 #reader>div{padding:14px 18px;overflow:auto;max-height:45%;flex:none}
@@ -144,6 +145,7 @@ td label+button{border-top:1px solid var(--line)}th button.text{display:block;pa
     <div id="sort-row" class="zone row" hidden><span class="grow">You changed group names. The table can be sorted again without filling it again.</span>
       <button class="go" id="sort">Sort into groups</button></div>
     <div id="group-job"></div>
+    <div id="view" class="row" role="group" aria-label="Show one row for each" hidden></div>
     <div id="table"></div>
 
     <h2>4. Count the papers</h2>
@@ -176,7 +178,7 @@ const WORDS = {not_reported: 'Not found', failed: 'Failed', unverified: 'Not con
 
 let papers = [], sets = [], builtin = [], jobs = {}, timer = 0, open = null
 const drawn = {}
-let mine = {tab: 'ask', question: '', columns: [], skipped: [], used: '', named: '', rows: '', across: ''}     // what the user chose, kept in this browser
+let mine = {tab: 'ask', question: '', columns: [], skipped: [], used: '', named: '', rows: '', across: '', view: ''}     // what the user chose, kept in this browser
 try { mine = {...mine, ...JSON.parse(localStorage.lattice || '{}')} } catch {}
 const keep = () => { try { localStorage.lattice = JSON.stringify(mine) } catch {} }
 
@@ -319,7 +321,10 @@ const converted = v => v.amount && !v.amount.same ? v.amount.shown : ''
 const cites = v => v.cites ? '<em>may be from other work</em>' : ''
 function drawTable() {
   const j = jobs.extract, r = j?.result
-  if (!r?.papers.length) return draw('table', '')
+  if (!r?.papers.length) { $('view').hidden = true; return draw('table', '') }
+  const by = r.columns.findIndex(c => c.groups.length && c.name === mine.view)
+  drawView(r, by)
+  if (by >= 0) return drawByGroup(j, r, by)
   const button = (key, inside) => `<button data-cell="${key}" aria-pressed="${open === key}">${inside}</button>`
   draw('table', `<div class="scroll"><table><thead><tr><th>Paper</th>${r.columns.map((c, k) => `<th>${esc(c.name)}${isWords(c) ? `<button class="text" data-edit="${k}">${c.groups.length ? 'Change' : 'Add'} groups</button>` : ''}</th>`).join('')}</tr></thead>
     <tbody>${r.papers.map((p, i) => `<tr><th scope="row">${esc(p.title)}</th>${r.columns.map((column, k) => {
@@ -333,14 +338,58 @@ function drawTable() {
     <p class="soft small">Each cell lists every checked value. Click one to see its sentence in the paper. “Not confirmed” means the AI's answers failed a check, so they aren't shown as facts. “May be from other work” means the sentence cites another paper. A group is a label Lattice gives, not the paper's words. You can change it. A line with = or ≈ is the value in the column's unit, worked out by code (≈ means rounded).</p>
     ${j.state === 'running' ? '' : '<button id="csv">Download for Excel</button>'}`)
 }
+function drawView(r, by) {
+  const words = r.columns.map((c, k) => ({...c, k})).filter(isWords), ready = words.filter(c => c.groups.length)
+  $('view').hidden = !words.length
+  const pick = (name, on) => `<button data-view="${esc(name)}" aria-pressed="${on}">${esc(name || 'Paper')}</button>`
+  draw('view', ready.length ? `<b>Show one row for each:</b>${pick('', by < 0)}${ready.map(c => pick(c.name, c.k === by)).join('')}`
+    : `<span class="soft">To also see one row for each ${esc(words[0]?.name)}, click “Add groups” under that name.</span>`)
+}
+const short = title => title.length > 48 ? title.slice(0, 48).replace(/\s+\S*$/, '') + '…' : title
+let arranged = null, arrangedFrom = ''                           // the group each value belongs to, worked out by the server
+async function drawByGroup(j, r, by) {
+  const from = JSON.stringify([by, r])
+  if (from !== arrangedFrom) {
+    arrangedFrom = from
+    try {
+      const {places} = await call('arrange', {by})
+      if (from !== arrangedFrom) return                         // the table or the choice changed meanwhile
+      arranged = {places, from}
+      return drawTable()
+    } catch (error) { arrangedFrom = ''; return problem(error.message) }
+  }
+  if (arranged?.from !== from) return                           // still on its way
+  const {name, groups} = r.columns[by], others = r.columns.map((c, k) => ({...c, k})).filter(c => c.k !== by)
+  const size = ([key]) => { const [i, k, n] = key.split('-'); return parseFloat(r.papers[i].cells[k].values[n].amount?.text) || 0 }
+  const one = ([key, p]) => {
+    const [i, k, n] = key.split('-'), paper = r.papers[i], v = paper.cells[k].values[n]
+    const note = {only: 'Please check: the sentence does not name it. Lattice found no other in this paper.', you: 'Chosen by you.'}[p.how] || (p.why && `Why: ${p.why}.`)
+    return `<button data-cell="${key}" aria-pressed="${open === key}"><b>${esc(v.value)}</b>${converted(v) && `<small class="same">${esc(converted(v))}</small>`}
+      <small title="${esc(paper.title)}">${esc(short(paper.title))}, page ${esc(v.pages)}</small>${v.condition ? `<small>Condition: ${esc(v.condition)}</small>` : ''}${cites(v)}${note ? `<small><i>${esc(note)}</i></small>` : ''}</button>
+      <label class="belongs">Belongs to <select data-belongs="${key}">${['', ...groups].map(g => `<option value="${esc(g)}" ${g === (p.group || '') ? 'selected' : ''}>${esc(g || 'Not clear')}</option>`).join('')}</select></label>`
+  }
+  const row = (title, group) => {
+    const cells = others.map(c => Object.entries(arranged.places).filter(([key, p]) => p.group === group && Number(key.split('-')[1]) === c.k).sort((a, b) => size(a) - size(b)))
+    return !cells.some(c => c.length) ? '' : `<tr><th scope="row">${esc(title)}</th>${cells.map(c => `<td>${c.map(one).join('') || '<span>None found</span>'}</td>`).join('')}</tr>`
+  }
+  const used = new Set(Object.values(arranged.places).map(p => p.group)), empty = groups.filter(g => !used.has(g))
+  draw('table', `<div class="scroll"><table><thead><tr><th>${esc(name)}</th>${others.map(c => `<th>${esc(c.name)}${c.unit ? ` (${esc(c.unit)})` : ''}</th>`).join('')}</tr></thead>
+    <tbody>${groups.map(g => row(g, g)).join('')}${row(name + ' not clear', null)}</tbody></table></div>
+    ${empty.length ? `<p><b>Nothing placed yet for:</b> ${esc(empty.join(', '))}.</p>` : ''}
+    <p class="soft small">The same checked values as in the view by paper. Click one to read its sentence, then choose what it belongs to if it is not clear or wrong. Different numbers do not mean a paper is wrong: the papers may have used other batteries or conditions. “None found” means Lattice placed nothing here. It may still be in the papers.</p>
+    ${j.state === 'running' ? '' : '<button id="csv">Download for Excel</button>'}`)
+}
 function download() {
   const r = jobs.extract.result, rows = [['Paper', 'Column', 'Value', 'Converted', 'Unit', 'Group', 'Group chosen by', 'Condition', 'Page', 'Sentence', 'Status', 'Note']]
-  for (const p of r.papers) p.cells.forEach((c, k) => {             // one row per value
-    for (const v of c.values) rows.push([p.title, r.columns[k].name, v.value, v.amount?.text, v.amount?.unit,
+  const by = r.columns.findIndex(c => c.groups.length && c.name === mine.view), places = by >= 0 && arranged?.places
+  if (places) rows[0].push(`Belongs to (${mine.view})`, 'Belongs to, chosen by')
+  const belongs = key => places?.[key] ? [places[key].group || 'Not clear', {you: 'You', named: 'Named in the sentence', only: 'Only one in the paper'}[places[key].how]] : []
+  r.papers.forEach((p, i) => p.cells.forEach((c, k) => {             // one row per value
+    c.values.forEach((v, n) => rows.push([p.title, r.columns[k].name, v.value, v.amount?.text, v.amount?.unit,
       v.group_by ? v.group || 'None of these' : '', {code: 'Same words', ai: 'AI', you: 'You'}[v.group_by], v.condition, 'p. ' + v.pages, v.sources[0].quote,
-      'Checked', v.cites ? 'May be from other work' : ''])
+      'Checked', v.cites ? 'May be from other work' : '', ...belongs(`${i}-${k}-${n}`)]))
     if (!c.values.length) rows.push([p.title, r.columns[k].name, '', '', '', '', '', '', '', '', WORDS[c.status], c.reason])
-  })
+  }))
   const text = rows.map(row => row.map(v => `"${String(v ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
   const link = document.createElement('a')
   link.href = URL.createObjectURL(new Blob(['\ufeff' + text], {type: 'text/csv'}))     // the mark lets Excel read °C
@@ -470,7 +519,11 @@ document.addEventListener('input', e => {
   if (n) { mine.columns[n].groups = toNames(e.target.value); keep(); drawButtons() }
 })
 document.addEventListener('change', e => {
-  const {col, paper, group} = e.target.dataset
+  const {col, paper, group, belongs} = e.target.dataset
+  if (belongs) {
+    const [i, k, n] = belongs.split('-').map(Number), by = jobs.extract.result.columns.findIndex(c => c.name === mine.view)
+    return attempt(async () => follow(await call('choose', {table: jobs.extract.id, paper: i, column: k, value: n, by, group: e.target.value || null})))
+  }
   if (group) {
     const [i, k, n] = group.split('-').map(Number)
     return attempt(async () => follow(await call('choose', {table: jobs.extract.id, paper: i, column: k, value: n, group: e.target.value || null})))
@@ -496,6 +549,7 @@ document.addEventListener('click', e => {
     $('groups-' + at())?.focus()
   }
   else if (b.dataset.count) { shownCount = b.dataset.count.split('-').map(Number); drawCounts() }
+  else if ('view' in b.dataset) { mine.view = b.dataset.view; keep(); drawTable() }
   else if (b.dataset.cell) readCell(b.dataset.cell)
   else if (b.dataset.source) readCell(open, Number(b.dataset.source))
   else if (b.dataset.answer) {

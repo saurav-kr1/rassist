@@ -158,6 +158,8 @@ def test_values_are_sorted_into_groups_and_the_user_can_change_them(web):
     counted = web.post("/api/count", json={"rows": 0}).json()
     assert [len(row[0]["counted"]) for row in counted["cells"]] == [1, 0]
     assert web.post("/api/count", json={"rows": "0"}).status_code == 400
+    assert web.post("/api/arrange", json={"by": 0}).json() == {"places": {}}      # its own values need no place
+    assert web.post("/api/arrange", json={"by": "0"}).status_code == 400
 
     def sort(*groups):
         web.post("/api/group", json={"columns": [column | {"groups": groups}]})
@@ -198,3 +200,22 @@ def test_other_websites_are_refused(web):
     assert web.get("/api/state", headers={"Host": "evil.example"}).status_code == 403
     assert web.post("/api/ask", content='{"question": "x"}', headers={"Content-Type": "text/plain"}).status_code == 415
     assert web.get("/pdf/..%2Fweb.json").status_code == 404
+
+
+def test_the_user_can_say_which_group_a_number_belongs_to(web):
+    columns = [{"name": "Rate", "description": "rate", "kind": "text", "groups": ["Fast", "Slow"]},
+               {"name": "Peak", "description": "highest temperature", "kind": "quantity", "unit": "°C"}]
+    web.post("/api/extract", json={"columns": columns, "doc_ids": [p["doc_id"] for p in web.get("/api/state").json()["papers"]]})
+    table = finish(web, "extract")
+
+    def place():
+        return web.post("/api/arrange", json={"by": 0}).json()["places"]["0-1-0"]
+
+    assert place()["group"] is None
+    choice = {"table": table["id"], "paper": 0, "column": 1, "value": 0, "by": 0, "group": "Fast"}
+    assert web.post("/api/choose", json=choice | {"group": "Other"}).status_code == 400
+    after = web.post("/api/choose", json=choice).json()
+    assert (place()["group"], place()["how"]) == ("Fast", "you")
+    value = after["extract"]["result"]["papers"][0]["cells"][1]["values"][0]
+    assert (value["group"], value["value"]) == (None, "48 °C")    # only where it belongs has changed
+    assert Jobs(web.settings, saved=web.saved).last["extract"]["result"] == after["extract"]["result"]

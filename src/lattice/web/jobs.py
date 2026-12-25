@@ -78,19 +78,23 @@ class Jobs:
                     job["stopping"] = self._stop.is_set()
             return json.loads(json.dumps(self.last))
 
-    def set_group(self, table: str, paper: int, column: int, value: int, group: str | None) -> None:
-        """The user's own choice of group for one value."""
+    def set_group(self, table: str, paper: int, column: int, value: int, group: str | None,
+                  by: int | None = None) -> None:
+        """The user's own choice for one value: its group, or the group of column `by` that it belongs to."""
         with self._lock:
             job = self.last.get("extract", {})
             try:
-                if job["id"] != table or min(paper, column, value) < 0:
+                if job["id"] != table or min(paper, column, value, by or 0) < 0:
                     raise KeyError(table)
                 found = job["result"]["papers"][paper]["cells"][column]["values"][value]
-                if group is not None and group not in job["result"]["columns"][column]["groups"]:
+                if group is not None and group not in job["result"]["columns"][column if by is None else by]["groups"]:
                     raise KeyError(group)
             except (KeyError, IndexError) as error:
                 raise LatticeError("The table has changed. Reload the page and try again.") from error
-            found.update(group=group, group_by="you")
+            if by is None:
+                found.update(group=group, group_by="you")
+            else:
+                found.setdefault("belongs", {})[job["result"]["columns"][by]["name"]] = group
         self._save()
 
     # ---------- the worker thread ----------

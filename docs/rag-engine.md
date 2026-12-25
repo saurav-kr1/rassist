@@ -50,6 +50,11 @@ name from the list, or none), and you can change any of them. A group is a label
 only. A paper whose only values come from sentences citing other work is not counted. "None found" means Lattice did
 not find it, not that it is missing from the papers.
 
+The table can also show one row per group instead of one per paper, such as every cooling method with the temperatures
+measured for it. Code places a value under a group only if its sentence names just that one, or if it is the only one found
+in the paper (marked "please check"). The rest, such as "5 °C lower than liquid cooling", go to a "not clear" row, and you
+can choose for them. No value is changed or read again.
+
 Re-running `lattice index` only processes new or changed PDFs and removes deleted ones.
 
 ## Layout
@@ -61,7 +66,7 @@ Re-running `lattice index` only processes new or changed PDFs and removes delete
 | `retrieve/` | embeddings, hybrid search with Reciprocal Rank Fusion, reranking, per-cell retrieval |
 | `llm/` | Ollama client and JSON output validated by pydantic |
 | `answer/` | the exact sentences that answer a question |
-| `matrix/` | columns, cell extraction, groups and counting papers |
+| `matrix/` | columns, cell extraction, groups, placing values under them, and counting papers |
 | `web/` | the browser page and the small server behind it |
 | `trust/` | quote, value, unit and fit checks; unit conversion; highlighted PDF copies |
 
