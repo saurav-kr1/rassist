@@ -99,7 +99,7 @@ td label+button{border-top:1px solid var(--line)}th button.text{display:block;pa
     <p class="soft">Shows the exact sentences from your papers that answer it. The AI checks every sentence before you see it, and writes nothing itself.</p>
     <form id="ask-form">
       <label class="field grow">Your question
-        <input type="text" id="ask-q" class="question" placeholder="What are the advantages of immersion cooling?" autocomplete="off"></label>
+        <input type="text" id="ask-q" class="question" placeholder="Type a question about your papers" autocomplete="off"></label>
       <button class="go">Find answers</button>
     </form>
     <div id="ask-job"></div>
@@ -111,26 +111,27 @@ td label+button{border-top:1px solid var(--line)}th button.text{display:block;pa
     <p class="soft">Each column is one fact to look for in every paper. Let the AI suggest some, add your own, or do both.</p>
     <form id="suggest-form">
       <label class="field grow">What do you want to compare?
-        <input type="text" id="suggest-q" class="question" placeholder="How do the cooling methods compare?" autocomplete="off"></label>
+        <input type="text" id="suggest-q" class="question" placeholder="How do the methods in my papers compare?" autocomplete="off"></label>
       <button class="go">Suggest columns</button>
     </form>
     <div id="suggest-job"></div>
     <ul class="pick" id="cols"></ul>
+    <button class="text" id="clear-cols" hidden>Remove all columns</button>
     <div id="names-job"></div>
     <form id="own-form" class="zone">
       <label class="field mid">Add your own column
-        <input type="text" id="own-name" placeholder="Maximum temperature" autocomplete="off"></label>
+        <input type="text" id="own-name" placeholder="Name of the column" autocomplete="off"></label>
       <label class="field slim">Unit, if any
-        <input type="text" id="own-unit" placeholder="°C" autocomplete="off"></label>
+        <input type="text" id="own-unit" placeholder="ms" autocomplete="off"></label>
       <label class="field grow">What to look for
-        <input type="text" id="own-about" placeholder="highest battery temperature reached" autocomplete="off"></label>
+        <input type="text" id="own-about" placeholder="what counts as an answer, in a few words" autocomplete="off"></label>
       <button>Add column</button>
     </form>
     <form id="save-form">
       <label class="field mid">Open saved columns
         <select id="sets"></select></label>
       <label class="field mid">Save the ticked columns as
-        <input type="text" id="set-name" placeholder="cooling" pattern="[A-Za-z0-9_\-]+" title="Letters, digits, - and _ only" autocomplete="off"></label>
+        <input type="text" id="set-name" placeholder="my-columns" pattern="[A-Za-z0-9_\-]+" title="Letters, digits, - and _ only" autocomplete="off"></label>
       <button>Save</button>
       <span id="saved" class="soft small" role="status"></span>
     </form>
@@ -290,10 +291,11 @@ function drawColumns() {
     <span><b>${esc(c.name)}</b>${c.unit ? ` (${esc(c.unit)})` : ''}<small>${esc(c.description)}</small></span></label>
     <span class="tag">${esc(c.from)}</span><button class="text" data-drop="${n}" aria-label="Remove ${esc(c.name)}">Remove</button>
     ${isWords(c) ? `<div class="names"><label class="field">Groups for its values (optional), with commas between
-      <input type="text" id="groups-${n}" data-groups="${n}" value="${esc((c.groups || []).join(', '))}" placeholder="Forced air, Immersion" autocomplete="off"></label>
+      <input type="text" id="groups-${n}" data-groups="${n}" value="${esc((c.groups || []).join(', '))}" placeholder="First group, Second group" autocomplete="off"></label>
       <button data-names="${n}" aria-label="Suggest groups for ${esc(c.name)}">Suggest groups</button></div>` : ''}</li>`).join('')
     || '<li><label>No columns yet.</label></li>')
   mine.columns.forEach((c, n) => $('col-' + n).checked = c.on)
+  $('clear-cols').hidden = !mine.columns.length
   drawButtons()
 }
 const chosenPapers = () => papers.filter(p => !mine.skipped.includes(p.doc_id)).map(p => p.doc_id)
@@ -505,6 +507,9 @@ $('save-form').onsubmit = e => {
     sets = (await call('save', {name, columns: chosenColumns()})).sets
     drawSets(); $('saved').textContent = `Saved as “${name}”.`
   })
+}
+$('clear-cols').onclick = () => {
+  if (confirm('Remove all columns from this list? The filled table and your saved columns stay.')) { mine.columns = []; keep(); drawColumns() }
 }
 $('fill').onclick = () => { closeReader(); start('extract', {columns: chosenColumns(), doc_ids: chosenPapers()}) }
 $('all').onclick = () => { mine.skipped = []; keep(); delete drawn.papers; drawPapers() }
