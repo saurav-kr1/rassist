@@ -61,9 +61,10 @@ th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);bor
 th{padding:10px 12px;font-size:14px;background:var(--zone)}
 tbody th{min-width:220px;font-weight:600}
 tr>:last-child{border-right:0}tbody tr:last-child>*{border-bottom:0}
-td button{display:block;width:100%;height:100%;border:0;border-radius:0;text-align:left;background:none;padding:10px 12px}
+td button{display:block;width:100%;border:0;border-radius:0;text-align:left;background:none;padding:10px 12px}
 td button:hover{background:var(--zone)}td button[aria-pressed=true]{background:var(--mark)}
 td span{display:block;padding:10px 12px;color:var(--soft)}
+td button+button{border-top:1px solid var(--line)}td b{font-weight:600}td em,.small em{font-size:13px;color:var(--bad)}
 td small{display:block;font-size:13px;color:var(--soft)}
 #reader{flex:0 0 46%;border-left:1px solid var(--line);display:flex;flex-direction:column;background:var(--bg)}
 #reader>div{padding:14px 18px;overflow:auto;max-height:45%;flex:none}
@@ -207,9 +208,9 @@ function drawJob(kind) {
   box.querySelector('.job>div').outerHTML = html                // the Stop button stays, so it keeps its focus
   box.querySelector('[data-stop]').disabled = !!j.stopping
 }
-/** Expected time, from the last table filled on this computer (before that: 110 s a cell, measured on a laptop). */
+/** Expected time, from the last table filled on this computer (before that: 60 s a cell, measured on a laptop). */
 function wait(cells) {
-  const j = jobs.extract, min = Math.max(1, Math.round(cells * (j?.done ? j.seconds / j.done : 110) / 60))
+  const j = jobs.extract, min = Math.max(1, Math.round(cells * (j?.done ? j.seconds / j.done : 60) / 60))
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`
 }
 function drawButtons() {
@@ -268,29 +269,29 @@ function drawSets() {
 }
 
 // ---------- table ----------
-const cellKey = (p, c) => `${p}-${c}`
+const cites = v => v.cites ? '<em>may be from other work</em>' : ''
 function drawTable() {
   const j = jobs.extract, r = j?.result
   if (!r?.papers.length) return draw('table', '')
+  const button = (key, inside) => `<button data-cell="${key}" aria-pressed="${open === key}">${inside}</button>`
   draw('table', `<div class="scroll"><table><thead><tr><th>Paper</th>${r.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
     <tbody>${r.papers.map((p, i) => `<tr><th scope="row">${esc(p.title)}</th>${r.columns.map((_, k) => {
       const c = p.cells[k]
       if (!c) return '<td></td>'
+      if (c.values.length) return `<td>${c.values.map((v, n) => button(`${i}-${k}-${n}`,
+        `<b>${esc(v.value)}</b><small>${v.condition ? esc(v.condition) + ', ' : ''}page ${esc(v.pages)}</small>${cites(v)}`)).join('')}</td>`
       if (c.status === 'not_reported') return '<td><span>Not found</span></td>'
-      const found = c.status === 'quote_verified'
-      return `<td><button data-cell="${cellKey(i, k)}" aria-pressed="${open === cellKey(i, k)}">${found
-        ? `${esc(c.value)}<small>page ${esc(c.pages)}${c.condition ? ', ' + esc(c.condition) : ''}</small>`
-        : `<span style="padding:0">${WORDS[c.status]}</span><small>see why</small>`}</button></td>`
+      return `<td>${button(`${i}-${k}-0`, `${WORDS[c.status]}<small>see why</small>`)}</td>`
     }).join('')}</tr>`).join('')}</tbody></table></div>
-    <p class="soft small">Click a value to see its sentence in the paper. “Not confirmed” means the AI's answer failed a check, so it isn't shown as a fact.</p>
+    <p class="soft small">Each cell lists every checked value. Click one to see its sentence in the paper. “Not confirmed” means the AI's answers failed a check, so they aren't shown as facts. “May be from other work” means the sentence cites another paper.</p>
     ${j.state === 'running' ? '' : '<button id="csv">Download for Excel</button>'}`)
 }
 function download() {
-  const r = jobs.extract.result, rows = [['Paper', 'Column', 'Value', 'Condition', 'Page', 'Sentence', 'Status', 'Reason']]
-  for (const p of r.papers) p.cells.forEach((c, k) => {
-    const ok = c.status === 'quote_verified'
-    rows.push([p.title, r.columns[k], ok ? c.value : '', ok ? c.condition : '', c.pages ? 'p. ' + c.pages : '', c.quote,
-               ok ? 'Checked' : WORDS[c.status], c.reason])
+  const r = jobs.extract.result, rows = [['Paper', 'Column', 'Value', 'Condition', 'Page', 'Sentence', 'Status', 'Note']]
+  for (const p of r.papers) p.cells.forEach((c, k) => {             // one row per value
+    for (const v of c.values) rows.push([p.title, r.columns[k], v.value, v.condition, 'p. ' + v.pages, v.sources[0].quote,
+      'Checked', v.cites ? 'May be from other work' : ''])
+    if (!c.values.length) rows.push([p.title, r.columns[k], '', '', '', '', WORDS[c.status], c.reason])
   })
   const text = rows.map(row => row.map(v => `"${String(v ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
   const link = document.createElement('a')
@@ -311,13 +312,15 @@ function read(title, body, pdf, page, missing) {
   old.replaceWith(frame)
   $('reader').hidden = false
 }
-function readCell(key) {
-  const [i, k] = key.split('-'), r = jobs.extract.result, p = r.papers[i], c = p.cells[k], ok = c.status === 'quote_verified'
+function readCell(key, at = 0) {
+  const [i, k, n] = key.split('-'), r = jobs.extract.result, p = r.papers[i], c = p.cells[k], v = c.values[n]
   open = key; drawTable()
-  read(p.title, `<p><b>${esc(r.columns[k])}:</b> ${ok ? esc(c.value) : `${WORDS[c.status]}. ${c.value ? `The AI suggested “${esc(c.value)}”, but: ` : ''}${esc(c.reason)}.`}</p>`
-    + c.parts.map(q => `<p><mark>${esc(q.text)}</mark> <span class="soft small">page ${esc(q.page)}</span></p>`).join(''),
-    c.parts.length ? p.pdf : null, c.parts[0]?.page,
-    !c.parts.length ? 'There is no sentence from the paper to show.' : p.finished ? 'The marked copy of this paper could not be made.'
+  if (!v) return read(p.title, `<p><b>${esc(r.columns[k])}:</b> ${WORDS[c.status]}. ${esc(c.reason)}</p>`, null, 0,
+    'No checked sentence from the paper to show.')
+  read(p.title, `<p><b>${esc(r.columns[k])}:</b> ${esc(v.value)}</p>` + v.sources.map((s, m) => `<p><mark>${esc(s.quote)}</mark>
+      <span class="soft small">page ${esc(s.pages)} ${cites(s)}</span>
+      ${v.sources.length > 1 && p.pdf ? `<button class="text" data-source="${m}" ${m === at ? 'disabled' : ''}>${m === at ? 'Shown below' : 'Show this page'}</button>` : ''}</p>`).join(''),
+    p.pdf, v.sources[at].page, p.finished ? 'The marked copy of this paper could not be made.'
       : 'The marked copy appears when all columns of this paper are done. Click the value again then.')
 }
 function closeReader() { $('reader').hidden = true; $('r-pdf').removeAttribute('src'); open = null; drawTable() }
@@ -380,6 +383,7 @@ document.addEventListener('click', e => {
   if ('stop' in b.dataset) start('stop', {})
   else if (b.dataset.drop) { mine.columns.splice(b.dataset.drop, 1); keep(); drawColumns() }
   else if (b.dataset.cell) readCell(b.dataset.cell)
+  else if (b.dataset.source) readCell(open, Number(b.dataset.source))
   else if (b.dataset.answer) {
     const q = jobs.ask.result.quotes[b.dataset.answer]
     read(q.title, `<p><mark>${esc(q.text)}</mark> <span class="soft small">page ${esc(q.pages)}</span></p>`, q.pdf, q.page,

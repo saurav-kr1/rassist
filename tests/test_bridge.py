@@ -111,15 +111,6 @@ def test_quote_parts_of_a_hyphenated_word(tmp_path):
     assert [p.text for p in check.parts] == ["pack tempera-", "ture stayed below 40 C"]
 
 
-def test_ai_is_told_both_pages(tmp_path):
-    from lattice.matrix.extract import build_prompt
-    from lattice.matrix.schema import BATTERY_COLUMNS
-    from lattice.retrieve.hybrid import Hit
-
-    [bridge] = store_with(tmp_path, [START], [REST]).bridges("d")
-    assert "(page 4-5)" in build_prompt(BATTERY_COLUMNS[3], [Hit(chunk=bridge, score=1)])
-
-
 def test_quote_is_highlighted_on_both_pages_of_a_copy(tmp_path):
     pymupdf = pytest.importorskip("pymupdf")
     from lattice.ingest.pdf import parse_pdf

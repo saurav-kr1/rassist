@@ -24,9 +24,10 @@ class FitCheck(BaseModel):
 def check_fit(llm: LLMProvider, column: Column, value: str, unit: str | None, quote: str) -> str | None:
     """None if the value fits the column, else the reason it doesn't."""
     shown = value if not unit or unit in value else f"{value} {unit}"
+    # The value comes last: for the next value of the same quote, Ollama then reuses all it has read before it.
     prompt = (f"Column: {column.name}\nMeaning: {column.description}\n"
               + (f"Expected unit: {column.unit} or an equivalent unit\n" if column.unit else "")
-              + f"\nValue: {shown}\nQuote: {quote}\n\nReturn the JSON object.")
+              + f"\nQuote: {quote}\nValue: {shown}\n\nReturn the JSON object.")
     try:
         result = generate_json(llm, prompt, FitCheck, system=SYSTEM)
     except StructuredOutputError:

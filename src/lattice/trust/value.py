@@ -82,6 +82,18 @@ def _unit_problem(printed: list[tuple[str, str]], expected: str | None, about: s
     return f"{unit} is a unit of {kind}, but the column needs {expected}"
 
 
+def numbers_with_unit(quote: str, expected: str | None, about: str = "") -> list[str]:
+    """Every number in the quote printed with a unit of the kind the column needs, such as ["88.8", "9.3"]."""
+    text, found = normalise(quote)[0], []
+    for number in NUMBER.finditer(text):
+        shown = AFTER_NUMBER.match(text, number.end())[1].replace(" ", "").rstrip(".")
+        kind = _kind_of_bare_c(text, number) if shown == "C" else KIND_OF.get(_canonical(shown))
+        if kind and _unit_problem([(shown, kind)], expected, about) is None \
+                and _unit_problem([("", "")], expected, about):            # the column's own unit is one we know
+            found.append(number[0])
+    return list(dict.fromkeys(found))
+
+
 def find_value(value: str, quote: str, *, unit: str | None = None, expected: str | None = None,
                about: str = "") -> Printed | None:
     """The value as printed in `quote`, or None if it isn't there word for word.

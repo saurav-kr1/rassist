@@ -20,7 +20,7 @@ SENTENCE = "The maximum temperature of the cells reached 48 °C at 2C."
 REPLIES = {
     "Verdict": {"sentence_says": "x", "answers": True},
     "Suggestion": {"columns": [{"name": "Peak", "description": "peak temperature", "unit": "°C"}]},
-    "CellAnswer": {"quote": SENTENCE, "page": 1, "value": "48", "unit": "°C", "condition": None, "not_reported": False},
+    "ListedValues": {"values": [{"value": "48", "unit": "°C", "condition": "at 2C"}]},
 }
 
 
@@ -113,11 +113,23 @@ def test_suggest_save_and_fill_the_table(web):
     job = finish(web, "extract")
     [paper] = job["result"]["papers"]
     assert (job["done"], job["total"], paper["finished"]) == (1, 1, True)
-    assert paper["cells"][0]["quote"] == SENTENCE and paper["cells"][0]["value"] == "48 °C"
+    [value] = paper["cells"][0]["values"]
+    assert (value["value"], value["condition"], value["pages"]) == ("48 °C", "at 2C", "1")
+    assert SENTENCE in value["sources"][0]["quote"]
     assert web.get(f"/pdf/{paper['pdf']}").status_code == 200
 
     again = Jobs(web.settings, saved=web.saved)                   # the table is still there after a restart
     assert again.last["extract"]["result"] == job["result"]
+
+
+def test_a_table_saved_before_several_values_still_opens(web):
+    old = {"status": "quote_verified", "value": "TEC", "condition": None, "reason": "", "pages": "1", "quote": "TEC works.",
+           "parts": [{"page": 1, "text": "TEC works."}]}
+    missing = {"status": "not_reported", "value": "not reported", "condition": None, "reason": "", "pages": "", "quote": "", "parts": []}
+    failed = {"status": "failed", "reason": "too slow"}
+    web.saved.write_text(json.dumps({"extract": {"state": "done", "result": {"papers": [{"cells": [old, missing, failed]}]}}}))
+    cells = Jobs(web.settings, saved=web.saved).last["extract"]["result"]["papers"][0]["cells"]
+    assert [[v["value"] for v in c["values"]] for c in cells] == [["TEC"], [], []]
 
 
 def test_one_job_at_a_time_and_stop(web):

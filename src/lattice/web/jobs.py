@@ -174,11 +174,10 @@ class Jobs:
                         try:
                             cell = extract_cell(llm, retriever, store, doc_id, column)
                         except LatticeError as error:         # one failed cell must not lose the others
-                            shown = {"status": "failed", "reason": str(error)}
+                            shown = {"status": "failed", "reason": str(error), "values": []}
                         else:
                             shown = _show(cell)
-                            if shown["parts"]:
-                                quotes.append((f"{column.name}: {cell.shown} ({cell.status})", cell.check.parts))
+                            quotes += cell.marks()
                         with self._lock:
                             paper["cells"].append(shown)
                             job["done"] += 1
@@ -210,7 +209,9 @@ class Jobs:
     def _load(self) -> dict:
         try:
             last = json.loads(self._saved.read_text(encoding="utf-8")) if self._saved else {}
-        except (OSError, ValueError):                         # none yet, or damaged: start empty
+            for paper in (last.get("extract", {}).get("result") or {}).get("papers", []):
+                paper["cells"] = [_one_value_cell(c) for c in paper["cells"]]
+        except (OSError, ValueError, KeyError):               # none yet, or damaged: start empty
             return {}
         for job in last.values():
             if job["state"] == "running":                     # the program was closed half way
@@ -220,8 +221,22 @@ class Jobs:
 
 def _show(cell: Cell) -> dict:
     """What the page needs of a cell."""
-    parts = cell.check.parts if cell.check else []
-    return {"status": cell.status, "value": cell.shown, "condition": cell.answer.condition,
-            "reason": cell.check.reason if cell.check and not cell.check.passed else "",
-            "parts": [{"page": p.page_no, "text": " ".join(p.text.split())} for p in parts],
-            "pages": cell.check.page_label if parts else "", "quote": cell.check.printed if parts else ""}
+    return {"status": cell.status,
+            "reason": "; ".join(dict.fromkeys(f"“{r.value}”: {r.reason}" for r in cell.rejected)) if not cell.values else "",
+            "values": [{"value": v.shown, "condition": v.condition or "", "pages": v.pages, "cites": v.cites_other_work,
+                        "sources": [{"quote": s.check.printed, "pages": s.check.page_label,
+                                     "page": s.check.parts[0].page_no, "condition": s.condition or "",
+                                     "cites": s.cites_other_work} for s in v.sources]}
+                       for v in cell.values]}
+
+
+def _one_value_cell(old: dict) -> dict:
+    """A cell saved before cells could hold several values."""
+    if "values" in old or old["status"] == "failed":
+        return old | {"values": old.get("values", [])}
+    source = {"quote": old["quote"], "pages": old["pages"], "condition": old["condition"] or "", "cites": False,
+              "page": old["parts"][0]["page"] if old["parts"] else 0}
+    value = {"value": old["value"], "condition": source["condition"], "pages": old["pages"], "cites": False,
+             "sources": [source]}
+    return {"status": old["status"], "reason": old["reason"],
+            "values": [value] if old["status"] == "quote_verified" else []}

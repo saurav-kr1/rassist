@@ -43,7 +43,7 @@ def add_commands(commands) -> None:
                    help='add your own column: "Name [unit]: what to look for" (repeatable)')
     p.add_argument("--remove", action="append", default=[], metavar="NAME", help="drop a column (repeatable)")
 
-    p = commands.add_parser("extract", help="fill matrix cells (value, quote, page) and check the quotes")
+    p = commands.add_parser("extract", help="fill matrix cells with every checked value, its quote and page")
     p.add_argument("--doc", help="one document id (default: every indexed document)")
     p.add_argument("--columns", default="battery", help="column set, see `lattice columns` (default: battery)")
     p.add_argument("--csv", type=Path, help="also write the cells to this CSV file")
@@ -223,36 +223,38 @@ def run_extract(args, settings: Settings) -> None:
     store = retriever.store
     doc_ids = [args.doc] if args.doc else [d["doc_id"] for d in store.documents()]
 
-    rows = []
+    rows, cells = [], 0
     with OllamaLLM() as llm:
         for doc_id in doc_ids:
-            doc = store.document(doc_id) or {}
-            title = doc.get("title", doc_id)
+            title = (store.document(doc_id) or {}).get("title", doc_id)
             quotes = []
             print(f"\n{title[:80]} ({doc_id})")
             for column in columns:
+                cells += 1
+                empty = {"doc_id": doc_id, "title": title, "column": column.name, "value": "", "unit": "",
+                         "condition": "", "quote": "", "page": "", "status": "", "check": "", "cites_other_work": ""}
                 try:
                     cell = extract_cell(llm, retriever, store, doc_id, column)
                 except LatticeError as error:                 # one failed cell must not lose the others
-                    print(f"  {column.name:24s} {'?':28s} failed ({error})")
-                    rows.append({"doc_id": doc_id, "title": title, "column": column.name, "value": None,
-                                 "unit": None, "condition": None, "quote": None, "page": "",
-                                 "status": "failed", "check": str(error), "evidence": ""})
+                    print(f"  {column.name}: failed ({error})")
+                    rows.append(empty | {"status": "failed", "check": str(error)})
                     continue
-                a = cell.answer
-                value = cell.shown
-                reason = f" ({cell.check.reason})" if cell.check and not cell.check.passed else ""
-                parts = cell.check.parts if cell.check else []
-                pages = cell.check.page_label if parts else str(a.page or "") if cell.check else ""
-                print(f"  {column.name:24s} {value:28s} {cell.status}{reason}  p.{pages or '-'}")
-                for part in parts:
-                    print(f"      p.{part.page_no}: \"{' '.join(part.text.split())}\"")
-                if parts:
-                    quotes.append((f"{column.name}: {value} ({cell.status})", parts))
-                rows.append({"doc_id": doc_id, "title": title, "column": column.name, "value": a.value,
-                             "unit": a.unit, "condition": a.condition, "quote": a.quote, "page": f"p. {pages}" if pages else "",
-                             "status": cell.status, "check": cell.check.reason if cell.check else "",
-                             "evidence": " ".join(cell.evidence)})
+                if not cell.values:
+                    why = "; ".join(dict.fromkeys(r.reason for r in cell.rejected))
+                    print(f"  {column.name}: {'not reported' if not why else f'not confirmed ({why})'}")
+                    rows.append(empty | {"status": cell.status, "check": why})
+                    continue
+                print(f"  {column.name}:")
+                for value in cell.values:                     # one row per value
+                    best = value.sources[0].check
+                    note = " [cites other work]" if value.cites_other_work else ""
+                    print(f"    {value.shown}{f' ({value.condition})' if value.condition else ''}, p. {value.pages}{note}")
+                    print(f"        \"{best.printed}\"", flush=True)
+                    rows.append(empty | {
+                        "value": value.value, "unit": value.unit or "", "condition": value.condition or "",
+                        "quote": best.printed, "page": f"p. {value.pages}", "status": cell.status,
+                        "cites_other_work": "yes" if value.cites_other_work else ""})
+                quotes += cell.marks()
             if quotes and not args.no_highlight:
                 _save_highlights(store, doc_id, HIGHLIGHT_DIR / f"{doc_id}.pdf", quotes)
     if args.csv and rows:
@@ -261,7 +263,7 @@ def run_extract(args, settings: Settings) -> None:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
-        print(f"\nWrote {len(rows)} cells to {args.csv}")
+        print(f"\nWrote {cells} cells ({len(rows)} rows) to {args.csv}")
 
 
 def run_web(args, settings: Settings) -> None:

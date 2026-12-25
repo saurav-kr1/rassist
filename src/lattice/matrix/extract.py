@@ -1,141 +1,196 @@
-"""Fill one cell (paper x column): retrieve evidence, ask the LLM for JSON, check the quote, check the fit."""
+"""Fill one cell (paper x column) with every value the paper gives for it, each checked.
 
+The reranker finds the likeliest sentences; the LLM lists the values each one states; then every value must be
+printed there, have a fitting unit, and answer the column.
+"""
+
+import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, Field
 
-from lattice.ingest.models import page_label
+from lattice.errors import StructuredOutputError
 from lattice.llm.base import LLMProvider
 from lattice.llm.structured import generate_json
 from lattice.matrix.schema import Column
-from lattice.retrieve.hybrid import Hit, Retriever
-from lattice.retrieve.per_cell import find_evidence
+from lattice.retrieve.hybrid import Retriever
+from lattice.retrieve.per_cell import column_query, find_evidence
+from lattice.retrieve.sentences import find_candidates
 from lattice.store.db import Store
 from lattice.trust.fit import check_fit
-from lattice.trust.quote import QuoteCheck, check_quote
-from lattice.trust.value import find_value
+from lattice.trust.quote import QuoteCheck, QuotePart, check_quote
+from lattice.trust.value import find_value, numbers_with_unit
 
-PROMPT_VERSION = "extract-v4"
+PROMPT_VERSION = "extract-v5"
+MAX_READ = 6                           # sentences (with their neighbours) the LLM reads for one cell
+MIN_READ = 2                           # read even if they look unlikely, before saying "not reported"
+MAX_SOURCES = 3                        # places kept for one value
+MAX_LISTED = 8                         # values from one sentence
+MAX_NUMBERS = 4                        # numbers checked in a sentence where the LLM overlooked them
+MAX_CONDITION_WORDS = 12
+LINKING = {"a", "an", "and", "at", "by", "for", "from", "in", "of", "or", "the", "to", "under", "with"}
+EMPTY = {"", "null", "none", "n/a"}
 
 SYSTEM = (
-    "You extract one value from a scientific paper. Use only the numbered passages. "
-    "Copy the quote exactly, word for word, from a single passage, and give that passage's page "
-    "(the first one if it covers two pages). "
-    "The value is the short answer itself, a number or a few words, copied from the quote "
-    "exactly as printed: do not convert, round, translate or reword it. "
-    "If the passages do not state the value, set not_reported to true and leave value, unit, "
-    "condition, quote and page empty. Never guess."
+    "You read one passage of a scientific paper and list the values it states for one table column. "
+    "Copy each value exactly as printed: a number or a few words, not a sentence. unit: as printed, or null. "
+    "condition: the words of the passage, copied exactly, that say when or for what this value holds, such as "
+    "the method, material or rate (at most 8 words), or null. List only what the column asks for. If the passage states no such "
+    "value, return an empty list. Never guess."
 )
 
+# "Rao et al. [7] found ...": the sentence reports another paper.
+CITES = re.compile(r"\bet al\b|\[\d+(?:\s*[-,–]\s*\d+)*\]")
 
-def _require_all(schema: dict) -> None:
-    schema["required"] = list(schema["properties"])      # else a small model skips fields, even the value
+
+class ListedValue(BaseModel):
+    value: str
+    unit: str | None
+    condition: str | None
 
 
-class CellAnswer(BaseModel):
-    model_config = ConfigDict(json_schema_extra=_require_all)
+class ListedValues(BaseModel):
+    values: list[ListedValue] = Field(max_length=MAX_LISTED)     # Ollama obeys this: it can't repeat itself forever
 
-    # The LLM fills these in order: finding the quote first makes the value easier to get right.
-    quote: str | None = None
-    page: int | None = None
-    value: str | None = None
-    unit: str | None = None
-    condition: str | None = None       # e.g. "at 45 °C, 1C charge"
-    not_reported: bool = False
+
+class Source(BaseModel):
+    """One place in the paper that states a value."""
+    check: QuoteCheck
+    condition: str | None = None       # e.g. "at 45 °C, 1C charge", as printed
 
     @property
-    def missing(self) -> str | None:
-        """What an answer that claims to have found something left out."""
-        if self.not_reported:
-            return None
-        return next((name for name in ("value", "quote") if not (getattr(self, name) or "").strip()), None)
+    def cites_other_work(self) -> bool:
+        return bool(CITES.search(self.check.printed))
+
+
+class CellValue(BaseModel):
+    value: str                         # as printed
+    unit: str | None = None
+    sources: list[Source]              # best first
+
+    @property
+    def shown(self) -> str:
+        """The value with its unit, for a person to read."""
+        return f"{self.value} {self.unit}" if self.unit and self.unit not in self.value else self.value
+
+    @property
+    def pages(self) -> str:
+        return ", ".join(dict.fromkeys(s.check.page_label for s in self.sources))
+
+    @property
+    def condition(self) -> str | None:
+        return next((s.condition for s in self.sources if s.condition), None)
+
+    @property
+    def cites_other_work(self) -> bool:
+        return all(s.cites_other_work for s in self.sources)
+
+
+class Rejected(BaseModel):
+    """A value the LLM listed that failed a check. Never shown as an answer."""
+    value: str
+    reason: str
+    check: QuoteCheck
 
 
 class Cell(BaseModel):
     doc_id: str
     column: str
-    answer: CellAnswer
-    evidence: list[str]                # chunk ids shown to the LLM
-    check: QuoteCheck | None = None
-    status: Literal["quote_verified", "unverified", "not_reported"]   # verified = quote is real and value fits
+    values: list[CellValue] = []       # checked values only
+    rejected: list[Rejected] = []
+    evidence: list[str] = []           # pages of the sentences the LLM read
     prompt_version: str = PROMPT_VERSION
 
     @property
-    def shown(self) -> str:
-        """The value with its unit, for a person to read."""
-        if self.status == "not_reported":
-            return "not reported"
-        value, unit = self.answer.value or "?", self.answer.unit
-        return f"{value} {unit}" if unit and unit not in value else value
+    def status(self) -> Literal["quote_verified", "unverified", "not_reported"]:
+        return "quote_verified" if self.values else "unverified" if self.rejected else "not_reported"
+
+    def marks(self) -> list[tuple[str, list[QuotePart]]]:
+        """(label, quote) for the highlighted copy: each quote once, however many values it gives."""
+        labels: dict[str, tuple[list[str], list[QuotePart]]] = {}
+        for value in self.values:
+            for source in value.sources:
+                labels.setdefault(source.check.printed, ([], source.check.parts))[0].append(value.shown)
+        return [(f"{self.column}: {'; '.join(shown)}", parts) for shown, parts in labels.values()]
 
 
-def build_prompt(column: Column, hits: list[Hit]) -> str:
-    passages = "\n\n".join(
-        f"[{n}] (page {page_label(h.chunk.pages)}{', ' + h.chunk.section if h.chunk.section else ''})\n{h.chunk.text}"
-        for n, h in enumerate(hits, start=1))
+def build_prompt(column: Column, passage: str) -> str:
     spec = f"Column: {column.name}\nMeaning: {column.description}\n"
     if column.unit:
-        spec += f"Usual unit: {column.unit}. Give the number and unit as the paper prints them.\n"
+        spec += f"Usual unit: {column.unit}\n"
     if column.allowed:
         kinds = ", ".join(a for a in column.allowed if a != "other")
         spec += f"Kinds of answer: {kinds}, or similar. Use the paper's own words.\n"
-    return f"Passages:\n\n{passages}\n\n{spec}\nReturn the JSON object."
+    return f"{spec}\nPassage: {passage}\n\nReturn the JSON object."
 
 
 def extract_cell(llm: LLMProvider, retriever: Retriever, store: Store, doc_id: str, column: Column,
-                 *, k: int = 5, rerank: bool = True) -> Cell:
-    hits = find_evidence(retriever, doc_id, column, k=k, rerank=rerank)
-    evidence = [h.chunk.chunk_id for h in hits]
-    if not hits:
-        return Cell(doc_id=doc_id, column=column.name, answer=CellAnswer(not_reported=True),
-                    evidence=[], status="not_reported")
-
-    prompt = build_prompt(column, hits)
-    answer = generate_json(llm, prompt, CellAnswer, system=SYSTEM)
-    if not answer.not_reported:
-        answer, check = _verify(llm, store, doc_id, column, answer)
-        if not check.passed:                              # ask once more, saying what was wrong
-            again = generate_json(llm, prompt + _feedback(column, answer, check), CellAnswer, system=SYSTEM)
-            if again.not_reported:
-                if answer.missing:                        # nothing was found either time
-                    answer = again
-            elif (again.value, again.quote, again.page) != (answer.value, answer.quote, answer.page):
-                again, check_again = _verify(llm, store, doc_id, column, again)
-                if check_again.passed or answer.missing:
-                    answer, check = again, check_again
-    if answer.not_reported:
-        return Cell(doc_id=doc_id, column=column.name, answer=answer, evidence=evidence,
-                    status="not_reported")
-    return Cell(doc_id=doc_id, column=column.name, answer=answer, evidence=evidence, check=check,
-                status="quote_verified" if check.passed else "unverified")
-
-
-def _verify(llm: LLMProvider, store: Store, doc_id: str, column: Column,
-            answer: CellAnswer) -> tuple[CellAnswer, QuoteCheck]:
-    """Check the answer against the paper. What passes is replaced by the paper's own characters."""
-    check = check_quote(store, doc_id, answer.quote or "", value=answer.value, page=answer.page)
-    if answer.missing:                                    # a real quote proves nothing without a value
-        check.passed, check.reason = False, f"the AI gave no {answer.missing}"
-    if not check.passed:
-        return answer, check
-
-    quote = check.printed
-    found = find_value(answer.value, quote, unit=answer.unit, expected=column.unit,
-                       about=f"{column.name} {column.description}")
-    if found is None:
-        check.passed, check.reason = False, "value not in quote"
-        return answer, check
-    condition = find_value(answer.condition, quote) if answer.condition else None
-    answer = answer.model_copy(update={"quote": quote, "value": found.text, "unit": found.unit,
-                                       "condition": condition.text if condition else None})
-    problem = found.problem or check_fit(llm, column, answer.value, answer.unit, quote)
-    if problem:
-        check.passed, check.reason = False, problem
-    return answer, check
+                 *, k: int = 8) -> Cell:
+    if retriever.reranker is None:
+        raise ValueError("extract_cell needs a retriever with a reranker")
+    cell = Cell(doc_id=doc_id, column=column.name)
+    hits = find_evidence(retriever, doc_id, column, k=k)
+    found: dict[str, CellValue] = {}
+    for c in find_candidates(column_query(column), hits, store, retriever.reranker, limit=MAX_READ, at_least=MIN_READ):
+        quote = check_quote(store, doc_id, c.passage, page=c.page)
+        if not quote.passed:
+            continue
+        cell.evidence.append(f"p{quote.page_label}")
+        about = f"{column.name} {column.description}"
+        try:
+            listed = generate_json(llm, build_prompt(column, quote.printed), ListedValues, system=SYSTEM, retries=1).values
+        except StructuredOutputError:                         # one unreadable reply must not lose the other values
+            listed = []
+        listed = [v for v in listed if v.value.strip().casefold() not in EMPTY]
+        if not any(find_value(v.value, quote.printed) for v in listed):        # small models overlook some numbers
+            listed += [ListedValue(value=number, unit=None, condition=None)
+                       for number in numbers_with_unit(quote.printed, column.unit, about)[:MAX_NUMBERS]]
+        here = set()                                          # the LLM may list a value twice
+        for item in listed:
+            printed = find_value(item.value, quote.printed, unit=item.unit, expected=column.unit, about=about)
+            if printed is None:
+                cell.rejected.append(Rejected(value=item.value, reason="value not in quote", check=quote))
+                continue
+            value = CellValue(value=printed.text, unit=printed.unit, sources=[])
+            key = same_value_key(value.shown, column.name)
+            known = found.get(key)
+            if key in here or known and len(known.sources) >= MAX_SOURCES:
+                continue
+            here.add(key)
+            problem = printed.problem or check_fit(llm, column, value.value, value.unit, quote.printed)
+            if problem:
+                cell.rejected.append(Rejected(value=value.shown, reason=problem, check=quote))
+                continue
+            source = Source(check=quote, condition=_printed_condition(item.condition, quote.printed))
+            if known is None or len(value.value) > len(known.value):           # "immersion cooling" over "Immersion"
+                value.sources = [source, *(known.sources if known else [])]
+                found[key] = value
+            else:
+                known.sources.append(source)
+    for value in found.values():
+        value.sources.sort(key=lambda s: s.cites_other_work)
+    cell.values = sorted(found.values(), key=lambda v: v.cites_other_work)      # the paper's own results first
+    return cell
 
 
-def _feedback(column: Column, answer: CellAnswer, check: QuoteCheck) -> str:
-    return (f"\n\nYour previous answer was value {answer.value!r} with quote {answer.quote!r}. It was rejected: "
-            f"{check.reason}. Find the {column.name}{f' (in {column.unit})' if column.unit else ''} instead. "
-            "It may be another part of the same sentence, or in another passage. Copy the value and the quote "
-            "exactly as printed, or set not_reported to true.")
+def same_value_key(shown: str, column: str = "") -> str:
+    """The same for "88.8 °C" and "88.8°C"; in a column "Cooling method" also for "Forced-air cooling" and "forced air"."""
+    key = re.sub(r"(?<=\d),(?=\d{3})", "", shown.casefold())
+    key = re.sub(r"(?<=[^\W\d])[-‐–](?=[^\W\d])", "", key)
+    own = [w for w in key.split() if w not in column.casefold().split()]        # words that only repeat the column
+    return "".join(own or key.split())
+
+
+def _printed_condition(condition: str | None, quote: str) -> str | None:
+    """The condition as printed. If the LLM reworded it, the longest part (3 words or more) that is printed."""
+    words = (condition or "").split()
+    if len(words) > MAX_CONDITION_WORDS:                      # a sentence, not a condition
+        return None
+    for length in range(len(words), 0, -1):
+        if length < min(3, len(words)):
+            break
+        for i in range(len(words) - length + 1):
+            if part := find_value(" ".join(words[i:i + length]).strip(" ,.;:"), quote):
+                cut_short = length < len(words) and part.text.split()[-1].casefold() in LINKING
+                return None if cut_short else part.text
+    return None

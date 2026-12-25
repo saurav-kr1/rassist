@@ -34,6 +34,9 @@ lattice eval eval/questions.jsonl         # recall@5 and MRR for each search mod
 `lattice ask` and `lattice extract` also save a copy of each paper they quote in `data/out/highlighted/` with the quotes
 marked in yellow. `ask` finds likely sentences with the fast reranker and shows only those the LLM has checked; checked answers are kept in `data/answers.json` for repeated questions. In `ask`, an answer also includes the sentences beside it that are about the question. A sentence that runs over a page break is cited as `4-5` and marked on both pages.
 
+A cell holds every checked value the paper gives for the column, each with its condition and page(s). Values from a sentence
+that cites another paper are marked, and listed last.
+
 Re-running `lattice index` only processes new or changed PDFs and removes deleted ones.
 
 ## Layout
