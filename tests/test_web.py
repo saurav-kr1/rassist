@@ -82,6 +82,41 @@ def test_page_and_state(web):
     assert "not running" in state["problem"]
 
 
+def test_choosing_the_ai(web):
+    state = web.get("/api/state").json()
+    assert state["model"] == "qwen2.5:3b" and [a["name"] for a in state["ais"]] == [
+        "Light", "Balanced", "Large", "Claude", "OpenAI"]
+    claude = state["ais"][3]
+    assert claude["online"] and "ANTHROPIC_API_KEY" in claude["missing"]
+
+    assert web.post("/api/ai", json={"model": "nope"}).status_code == 400
+    refused = web.post("/api/ai", json={"model": claude["model"]})       # online only after a clear yes
+    assert refused.status_code == 400 and "agree" in refused.json()["error"]
+    assert web.jobs.model == "qwen2.5:3b"
+
+    assert web.post("/api/ai", json={"model": claude["model"], "agreed": True}).json()["model"] == claude["model"]
+    assert Jobs(web.settings, saved=web.saved).model == claude["model"]   # remembered after a restart
+
+    LLM.gate.clear()
+    web.post("/api/suggest", json={"question": "how hot?"})
+    assert web.post("/api/ai", json={"model": "qwen2.5:7b"}).status_code == 400     # not in the middle of a job
+    LLM.gate.set()
+    assert finish(web, "suggest")["model"] == claude["model"]
+
+
+def test_only_listed_local_models_can_be_downloaded(web):
+    claude = web.get("/api/state").json()["ais"][3]["model"]
+    for model in ("anything", claude):
+        assert web.post("/api/download", json={"model": model}).status_code == 400
+    assert web.get("/api/download").json()["state"] == "idle"
+    web.post("/api/download", json={"model": "qwen2.5:7b"})               # Ollama is not running in tests
+    for _ in range(500):
+        if (now := web.get("/api/download").json())["state"] != "running":
+            break
+        time.sleep(0.01)
+    assert now["state"] == "error" and "Ollama" in now["error"]
+
+
 def test_ask_gives_the_sentence_and_a_marked_pdf(web):
     assert web.post("/api/ask", json={"question": " "}).json() == {"error": "Type a question first."}
     web.post("/api/ask", json={"question": "maximum temperature"})

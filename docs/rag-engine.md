@@ -18,6 +18,13 @@ The embedding model (bge-small, ~70 MB) and the reranker (~80 MB) download into
 `lattice web` opens a page where you ask questions, choose columns (suggested or your own) and papers, fill the
 table and read the marked PDFs. It is only reachable from this computer. The last results are kept in `data/out/web.json`.
 
+The button at the top right chooses the AI: three sizes of local model (Ollama), or Claude or OpenAI. Local is the default, and a
+model that is missing can be downloaded there (Ollama itself must be installed). An
+online AI costs money and gets the questions, column names, paper titles and sentences from the papers, so the page asks
+first. Its key goes in `.env` (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). Every AI gets the same checks, and each table
+says which AI filled it. The choice is kept in `data/out/ai.json` and is for the page only: the commands below always use Ollama
+with `LLM_MODEL`. How accurate each AI is has not been measured yet.
+
 ## Commands
 
 ```
@@ -64,7 +71,7 @@ Re-running `lattice index` only processes new or changed PDFs and removes delete
 | `ingest/` | sources (folder, Zotero), PDF parsing, normalisation with a map to raw text, sections, chunking, indexer |
 | `store/` | SQLite (documents, pages, chunks, FTS5 keyword index) and LanceDB vectors |
 | `retrieve/` | embeddings, hybrid search with Reciprocal Rank Fusion, reranking, per-cell retrieval |
-| `llm/` | Ollama client and JSON output validated by pydantic |
+| `llm/` | Ollama, Claude and OpenAI clients, the choice between them, and JSON output validated by pydantic |
 | `answer/` | the exact sentences that answer a question |
 | `matrix/` | columns, cell extraction, groups, placing values under them, and counting papers |
 | `web/` | the browser page and the small server behind it |

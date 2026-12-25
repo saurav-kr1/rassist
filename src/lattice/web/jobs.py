@@ -13,7 +13,7 @@ from lattice.answer.memory import AnswerMemory
 from lattice.cli_rag import HIGHLIGHT_DIR
 from lattice.config import Settings
 from lattice.errors import LatticeError
-from lattice.llm.ollama import OllamaLLM
+from lattice.llm import choices
 from lattice.matrix.columns import suggest_columns
 from lattice.matrix.extract import Cell, extract_cell
 from lattice.matrix.group import pick_group, suggest_groups
@@ -45,13 +45,16 @@ class _WatchedLLM:
 class Jobs:
     """`last` keeps the newest job of each kind and is saved to disk, so a filled table survives a restart."""
 
-    def __init__(self, settings: Settings, *, llm=OllamaLLM, make_retriever=rag.make_retriever,
+    def __init__(self, settings: Settings, *, llm=None, make_retriever=rag.make_retriever,
                  marked_dir: Path = HIGHLIGHT_DIR, saved: Path | None = None) -> None:
-        self.settings, self._llm, self._make_retriever = settings, llm, make_retriever
+        self.settings, self._make_retriever = settings, make_retriever
+        self._llm = llm or (lambda: choices.open_llm(settings, self.model))
         self.marked_dir, self._saved = marked_dir, saved
         self._lock, self._stop, self._queue = threading.RLock(), threading.Event(), queue.Queue()
         self._retriever, self._index_version = None, None
         self.last: dict[str, dict] = self._load()
+        self._chosen = saved.with_name("ai.json") if saved else None
+        self.model = self._load_model()
         threading.Thread(target=self._work, daemon=True).start()
 
     # ---------- called by the web server ----------
@@ -64,8 +67,21 @@ class Jobs:
             self.last[kind] = job = {
                 "id": f"{kind}-{time.time_ns()}", "kind": kind, "state": "running", "message": "Starting",
                 "done": 0, "total": 0, "started": time.time(), "seconds": 0, "error": None, "result": None,
-                "question": request.get("question", "")}
+                "question": request.get("question", ""), "model": self.model}
         self._queue.put((job, request))
+
+    def use(self, model: str) -> None:
+        """Change the AI, and remember it. Not during a job, so every result comes from one AI."""
+        with self._lock:
+            if any(job["state"] == "running" for job in self.last.values()):
+                raise LatticeError("The AI is still busy. Wait for it, or press Stop, then change the AI.")
+            self.model = model
+            try:
+                if self._chosen:
+                    self._chosen.parent.mkdir(parents=True, exist_ok=True)
+                    self._chosen.write_text(json.dumps({"model": model}), encoding="utf-8")
+            except OSError as error:
+                logger.warning("Could not save the chosen AI: %s", error)
 
     def stop(self) -> None:
         self._stop.set()
@@ -136,7 +152,7 @@ class Jobs:
     def _ask(self, job: dict, question: str) -> None:
         store, memory = rag.open_store(self.settings), AnswerMemory(self.settings.answers_path)
         try:
-            key = memory.key(question, store, self.settings.llm_model)
+            key = memory.key(question, store, self.model)
             quotes: list[dict] = []
 
             def show(answer: Answer) -> None:                 # only ever holds checked answers
@@ -277,6 +293,14 @@ class Jobs:
                     self._saved.write_text(json.dumps(self.snapshot()), encoding="utf-8")
             except OSError as error:
                 logger.warning("Could not save the results: %s", error)
+
+    def _load_model(self) -> str:
+        """The AI chosen last time, if Lattice still offers it."""
+        try:
+            model = json.loads(self._chosen.read_text(encoding="utf-8"))["model"] if self._chosen else ""
+        except (OSError, ValueError, KeyError, TypeError):
+            model = ""
+        return model if choices.find(self.settings, model) else self.settings.llm_model
 
     def _load(self) -> dict:
         try:

@@ -79,7 +79,12 @@ td label+button{border-top:1px solid var(--line)}th button.text{display:block;pa
 #reader h2{margin:0;font-size:17px}
 #reader iframe{flex:1;border:0;border-top:1px solid var(--line);background:#fff}
 #reader .row{justify-content:space-between;flex-wrap:nowrap;align-items:start}
+#ai{margin-left:auto;align-self:center;background:none;color:#fff;border-color:#fff}
+dialog{width:min(720px,calc(100vw - 24px));max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);padding:20px}
+dialog::backdrop{background:#0008}dialog .row{justify-content:space-between}dialog h2{margin:0}
+#ais li{gap:16px;padding:14px 4px;align-items:center}#ais li>div{flex:1 1 300px}#ais p{margin:2px 0;font-size:14px}
 @media(max-width:1000px){#reader{position:fixed;inset:0;z-index:2}header{padding-inline:16px;gap:14px}main{padding-inline:16px}}
+@media(max-width:640px){header{flex-wrap:wrap;column-gap:14px;row-gap:0}#ai{order:1}nav{order:2;width:100%}}
 @media(max-width:480px){nav button{padding-inline:10px}h1{font-size:19px}.tag{display:none}}
 </style>
 </head>
@@ -90,8 +95,15 @@ td label+button{border-top:1px solid var(--line)}th button.text{display:block;pa
     <button role="tab" id="tab-ask" aria-controls="ask">Ask a question</button>
     <button role="tab" id="tab-compare" aria-controls="compare">Compare papers</button>
   </nav>
+  <button id="ai" aria-haspopup="dialog"></button>
 </header>
 <p id="problem" role="alert" hidden></p>
+<dialog id="ai-box" aria-labelledby="ai-title">
+  <div class="row"><h2 id="ai-title">Choose the AI</h2><button id="ai-close">Close</button></div>
+  <p class="soft">Every AI gets the same checks: only sentences and values found in your papers are shown.</p>
+  <p id="ai-error" class="error" role="alert" hidden></p>
+  <ul class="pick" id="ais"></ul>
+</dialog>
 <div id="split">
 <main>
   <section id="ask" role="tabpanel" aria-labelledby="tab-ask">
@@ -177,7 +189,7 @@ const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase()
 const clock = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`
 const WORDS = {not_reported: 'Not found', failed: 'Failed', unverified: 'Not confirmed'}
 
-let papers = [], sets = [], builtin = [], jobs = {}, timer = 0, open = null
+let ais = [], model = '', loading = {}, loadTimer = 0, papers = [], sets = [], builtin = [], jobs = {}, timer = 0, open = null
 const drawn = {}
 let mine = {tab: 'ask', question: '', columns: [], skipped: [], used: '', named: '', rows: '', across: '', view: ''}     // what the user chose, kept in this browser
 try { mine = {...mine, ...JSON.parse(localStorage.lattice || '{}')} } catch {}
@@ -194,6 +206,56 @@ async function call(path, body) {
 }
 function problem(text) { $('problem').textContent = text || ''; $('problem').hidden = !text }
 const attempt = async action => { try { problem(''); await action() } catch (error) { problem(error.message) } }
+
+// ---------- the AI ----------
+const aiName = m => { const a = ais.find(a => a.model === m); return a ? `${a.name} (${m})` : m }
+function takeAI(state) {
+  ;({ais, model} = state)
+  const now = ais.find(a => a.model === model)
+  $('ai').textContent = `AI: ${now.name}, ${now.online ? 'online' : 'on this computer'}`
+  $('ais').innerHTML = ais.map((a, n) => `<li><div><b>${esc(a.name)}</b> <span class="soft small">${esc(a.model)}${a.size_gb ? `, ${a.size_gb} GB download` : ''}${a.recommended ? ', recommended' : ''}</span>
+    <p><b>Good:</b> ${esc(a.good)}</p><p><b>Keep in mind:</b> ${esc(a.bad)}</p><p class="soft">${esc(a.tested)}</p>
+    ${a.missing && !a.download ? `<p class="error">${esc(a.missing)}</p>${a.online ? '' : '<p>Not installed? <a href="https://ollama.com/download" target="_blank" rel="noopener">Get Ollama</a></p>'}` : ''}${a.warning ? `<p class="error">${esc(a.warning)}</p>` : ''}<div data-load="${esc(a.model)}"></div></div>
+    ${a.download ? `<button data-get="${n}">Download</button>` : a.model === model ? '<b>In use</b>' : `<button data-ai="${n}" ${a.missing ? 'disabled' : ''}>Use ${esc(a.name)}</button>`}</li>`).join('')
+  problem(state.problem)
+  drawLoading(state.download)
+}
+const gb = bytes => (bytes / 1e9).toFixed(1)
+function drawLoading(d) {                                      // changes only the bar, so the list keeps its place
+  loading = d
+  const on = d.state === 'running', box = [...document.querySelectorAll('[data-load]')].find(b => b.dataset.load === d.model)
+  for (const b of document.querySelectorAll('[data-get]')) { b.disabled = on; b.hidden = on && ais[b.dataset.get].model === d.model }
+  if (box && on) {
+    if (!box.querySelector('progress')) box.innerHTML = '<p></p><progress aria-label="Download"></progress><button class="text" data-cancel>Cancel</button>'
+    box.querySelector('p').textContent = !d.total ? 'Starting the download' : d.done < d.total ? `Downloading: ${gb(d.done)} GB of ${gb(d.total)} GB (${Math.floor(d.done / d.total * 100)}%)` : 'Checking the download'
+    const bar = box.querySelector('progress')
+    if (d.total && d.done < d.total) { bar.max = d.total; bar.value = d.done } else bar.removeAttribute('value')
+  } else if (box) box.innerHTML = {error: `<p class="error" role="alert">${esc(d.error)}</p>`, done: '<p role="status">Downloaded.</p>',
+    cancelled: '<p>Cancelled. If you download it again, it goes on from where it stopped.</p>'}[d.state] || ''
+  clearTimeout(loadTimer)
+  if (on) loadTimer = setTimeout(watchLoading, 1000)
+}
+async function watchLoading() {
+  try {
+    const d = await call('download')
+    if (d.state === 'running') drawLoading(d)
+    else takeAI(await call('ai', {}))                            // finished: its button becomes "Use"
+  } catch { loadTimer = setTimeout(watchLoading, 3000) }
+}
+async function load(path, body) {
+  $('ai-error').hidden = true
+  try { drawLoading(await call(path, body)) }
+  catch (error) { $('ai-error').textContent = error.message; $('ai-error').hidden = false }
+}
+const askAI = async body => {
+  $('ai-error').hidden = true
+  try { takeAI(await call('ai', body)); return true }
+  catch (error) { $('ai-error').textContent = error.message; $('ai-error').hidden = false }
+}
+async function chooseAI(a) {
+  if (a.online && !confirm(`Send parts of your papers to ${a.name}?\n\nYour questions, your column names, paper titles and sentences from your papers will go to ${a.name} over the internet, and you pay for it. Do not use it for papers you are not allowed to share.`)) return
+  if (await askAI({model: a.model, agreed: a.online})) $('ai-box').close()
+}
 
 // ---------- jobs ----------
 const busy = () => Object.values(jobs).some(j => j.state === 'running')
@@ -338,6 +400,7 @@ function drawTable() {
       return `<td>${button(`${i}-${k}-0`, `${WORDS[c.status]}<small>see why</small>`)}</td>`
     }).join('')}</tr>`).join('')}</tbody></table></div>
     <p class="soft small">Each cell lists every checked value. Click one to see its sentence in the paper. “Not confirmed” means the AI's answers failed a check, so they aren't shown as facts. “May be from other work” means the sentence cites another paper. A group is a label Lattice gives, not the paper's words. You can change it. A line with = or ≈ is the value in the column's unit, worked out by code (≈ means rounded).</p>
+    <p class="soft small">AI that filled this table: ${esc(j.model ? aiName(j.model) : 'not recorded')}.</p>
     ${j.state === 'running' ? '' : '<button id="csv">Download for Excel</button>'}`)
 }
 function drawView(r, by) {
@@ -379,18 +442,19 @@ async function drawByGroup(j, r, by) {
     <tbody>${groups.map(g => row(g, g)).join('')}${row(name + ' not clear', null)}</tbody></table></div>
     ${empty.length ? `<p><b>Nothing placed yet for:</b> ${esc(empty.join(', '))}.</p>` : ''}
     <p class="soft small">The same checked values as in the view by paper. Click one to read its sentence, then choose what it belongs to if it is not clear or wrong. Different numbers do not mean a paper is wrong: the papers may have used other batteries or conditions. “None found” means Lattice placed nothing here. It may still be in the papers.</p>
+    <p class="soft small">AI that filled this table: ${esc(j.model ? aiName(j.model) : 'not recorded')}.</p>
     ${j.state === 'running' ? '' : '<button id="csv">Download for Excel</button>'}`)
 }
 function download() {
-  const r = jobs.extract.result, rows = [['Paper', 'Column', 'Value', 'Converted', 'Unit', 'Group', 'Group chosen by', 'Condition', 'Page', 'Sentence', 'Status', 'Note']]
+  const filledBy = jobs.extract.model || 'Not recorded', r = jobs.extract.result, rows = [['Paper', 'Column', 'Value', 'Converted', 'Unit', 'Group', 'Group chosen by', 'Condition', 'Page', 'Sentence', 'Status', 'Note', 'AI']]
   const by = r.columns.findIndex(c => c.groups.length && c.name === mine.view), places = by >= 0 && arranged?.places
   if (places) rows[0].push(`Belongs to (${mine.view})`, 'Belongs to, chosen by')
   const belongs = key => places?.[key] ? [places[key].group || 'Not clear', {you: 'You', named: 'Named in the sentence', only: 'Only one in the paper'}[places[key].how]] : []
   r.papers.forEach((p, i) => p.cells.forEach((c, k) => {             // one row per value
     c.values.forEach((v, n) => rows.push([p.title, r.columns[k].name, v.value, v.amount?.text, v.amount?.unit,
       v.group_by ? v.group || 'None of these' : '', {code: 'Same words', ai: 'AI', you: 'You'}[v.group_by], v.condition, 'p. ' + v.pages, v.sources[0].quote,
-      'Checked', v.cites ? 'May be from other work' : '', ...belongs(`${i}-${k}-${n}`)]))
-    if (!c.values.length) rows.push([p.title, r.columns[k].name, '', '', '', '', '', '', '', '', WORDS[c.status], c.reason])
+      'Checked', v.cites ? 'May be from other work' : '', filledBy, ...belongs(`${i}-${k}-${n}`)]))
+    if (!c.values.length) rows.push([p.title, r.columns[k].name, '', '', '', '', '', '', '', '', WORDS[c.status], c.reason, filledBy])
   }))
   const text = rows.map(row => row.map(v => `"${String(v ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
   const link = document.createElement('a')
@@ -478,6 +542,8 @@ function show(tab) {
 }
 $('tab-ask').onclick = () => show('ask')
 $('tab-compare').onclick = () => show('compare')
+$('ai').onclick = () => { $('ai-box').showModal(); askAI({}) }
+$('ai-close').onclick = () => $('ai-box').close()
 for (const box of document.querySelectorAll('.question')) box.oninput = () => {   // one question, shared by both tabs
   mine.question = box.value; keep()
   for (const other of document.querySelectorAll('.question')) if (other !== box) other.value = box.value
@@ -553,6 +619,9 @@ document.addEventListener('click', e => {
     if (at() < 0) { addColumns([c], 'in the table'); mine.columns[at()].on = false; keep(); drawColumns() }
     $('groups-' + at())?.focus()
   }
+  else if (b.dataset.ai) chooseAI(ais[b.dataset.ai])
+  else if (b.dataset.get) load('download', {model: ais[b.dataset.get].model})
+  else if ('cancel' in b.dataset) load('cancel', {})
   else if (b.dataset.count) { shownCount = b.dataset.count.split('-').map(Number); drawCounts() }
   else if ('view' in b.dataset) { mine.view = b.dataset.view; keep(); drawTable() }
   else if (b.dataset.cell) readCell(b.dataset.cell)
@@ -571,7 +640,7 @@ attempt(async () => {
   ;({papers, sets, builtin} = state)
   drawPapers(); drawSets()
   follow(await call('jobs'))
-  problem(state.problem)
+  takeAI(state)
 })
 }
 </script>

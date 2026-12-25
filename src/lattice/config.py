@@ -23,6 +23,12 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://localhost:11434"
     llm_model: str = "qwen2.5:3b"
 
+    # Online AI, used only if the user chooses it on the page
+    anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    claude_model: str = "claude-haiku-5-5"
+    openai_model: str = "gpt-6-luna"
+
     # RAG engine
     index_dir: Path = Path("data/index")          # SQLite + LanceDB live here
     model_dir: Path = Path("data/models")         # downloaded embedding / reranker models

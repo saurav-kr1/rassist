@@ -7,12 +7,13 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import httpx
 from pydantic import TypeAdapter, ValidationError
 
 from lattice import rag
 from lattice.config import Settings
 from lattice.errors import LatticeError
+from lattice.llm import choices
+from lattice.llm.download import Download
 from lattice.matrix import columns as sets
 from lattice.matrix.arrange import arrange
 from lattice.matrix.count import count_papers
@@ -27,22 +28,12 @@ MAX_BODY = 1_000_000
 COLUMNS = TypeAdapter(list[Column])
 
 
-def ai_problem(settings: Settings) -> str | None:
-    """Why the AI can't be used right now, in words the user can act on."""
-    try:
-        response = httpx.get(f"{settings.llm_base_url}/api/tags", timeout=2.0)
-        names = {m["name"] for m in response.json()["models"]}
-    except (httpx.HTTPError, ValueError, KeyError):
-        return "The AI (Ollama) is not running. Start it with: ollama serve"
-    wanted = settings.llm_model if ":" in settings.llm_model else f"{settings.llm_model}:latest"
-    return None if wanted in names else f"The AI model is missing. Get it with: ollama pull {settings.llm_model}"
-
-
 class Api:
     """What the page can ask for. Each method takes the request's JSON and returns JSON."""
 
     def __init__(self, settings: Settings, jobs: Jobs) -> None:
         self.settings, self.jobs = settings, jobs
+        self.downloads = Download(settings.llm_base_url)
 
     def _papers(self) -> list[dict]:
         store = rag.open_store(self.settings)                 # SQLite connections can't be shared by threads
@@ -64,7 +55,34 @@ class Api:
 
     def state(self) -> dict:
         return {"papers": self._papers(), "sets": self._sets(), "builtin": list(COLUMN_SETS),
-                "model": self.settings.llm_model, "problem": ai_problem(self.settings)}
+                **self._ai()}
+
+    def _ai(self) -> dict:
+        return {"model": self.jobs.model, "ais": choices.describe(self.settings),
+                "problem": choices.problem(self.settings, self.jobs.model), "download": self.downloads.snapshot()}
+
+    def ai(self, body: dict) -> dict:
+        """Without a model: only look again at what is ready. An online AI needs the user's clear yes."""
+        if "model" in body:
+            choice = choices.find(self.settings, str(body["model"]))
+            if not choice:
+                raise LatticeError("Lattice does not know this AI.")
+            if choice.online and body.get("agreed") is not True:
+                raise LatticeError(f"First agree that parts of your papers are sent to {choice.name}.")
+            self.jobs.use(choice.model)
+        return self._ai()
+
+    def download(self, body: dict) -> dict:
+        """Only models from the list, so the page can't make Ollama fetch anything else."""
+        choice = choices.find(self.settings, str(body.get("model")))
+        if not choice or choice.online:
+            raise LatticeError("Lattice can't download this AI.")
+        self.downloads.start(choice.model)
+        return self.downloads.snapshot()
+
+    def cancel(self, body: dict) -> dict:
+        self.downloads.cancel()
+        return self.downloads.snapshot()
 
     def ask(self, body: dict) -> dict:
         return self._start("ask", question=_question(body))
@@ -172,6 +190,8 @@ def make_server(api: Api, port: int) -> ThreadingHTTPServer:
                 self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/state":
                 self._answer(api.state)
+            elif path == "/api/download":
+                self._answer(api.downloads.snapshot)
             elif path == "/api/jobs":
                 self._answer(api.jobs.snapshot)
             elif pdf and (file := api.jobs.marked_dir / pdf[1]).is_file():
@@ -187,7 +207,7 @@ def make_server(api: Api, port: int) -> ThreadingHTTPServer:
                 return self._json({"error": "Expected JSON"}, 415)
             actions = {f"/api/{a.__name__}": a for a in (
                 api.ask, api.suggest, api.names, api.extract, api.group, api.choose, api.count, api.arrange,
-                api.save, api.stop)}
+                api.save, api.stop, api.ai, api.download, api.cancel)}
             try:
                 size = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(size)) if 0 < size <= MAX_BODY else {}
