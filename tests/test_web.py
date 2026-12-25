@@ -116,10 +116,19 @@ def test_suggest_save_and_fill_the_table(web):
     [value] = paper["cells"][0]["values"]
     assert (value["value"], value["condition"], value["pages"]) == ("48 °C", "at 2C", "1")
     assert SENTENCE in value["sources"][0]["quote"]
+    assert value["amount"] == {"shown": "= 48 °C", "text": "48", "unit": "°C", "same": True}
     assert web.get(f"/pdf/{paper['pdf']}").status_code == 200
 
     again = Jobs(web.settings, saved=web.saved)                   # the table is still there after a restart
     assert again.last["extract"]["result"] == job["result"]
+
+    saved = json.loads(web.saved.read_text())                     # a table from before units were converted
+    result = saved["extract"]["result"]
+    result["columns"][0]["unit"] = "K"
+    del result["papers"][0]["cells"][0]["values"][0]["amount"]
+    web.saved.write_text(json.dumps(saved))
+    [value] = Jobs(web.settings, saved=web.saved).last["extract"]["result"]["papers"][0]["cells"][0]["values"]
+    assert value["amount"]["shown"] == "= 321.15 K"
 
 
 def test_a_table_saved_before_several_values_still_opens(web):

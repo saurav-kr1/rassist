@@ -68,6 +68,7 @@ td button:hover{background:var(--zone)}td button[aria-pressed=true]{background:v
 td span{display:block;padding:10px 12px;color:var(--soft)}
 td button+button{border-top:1px solid var(--line)}td b{font-weight:600}td em,.small em{font-size:13px;color:var(--bad)}
 td small{display:block;font-size:13px;color:var(--soft)}
+td small.same{font-size:15px;color:var(--ink)}
 td label{display:flex;align-items:center;gap:6px;padding:0 12px 10px;font-size:13px;color:var(--soft)}
 td label select{min-height:32px;padding:2px 6px;font-size:14px;color:var(--ink);border-color:var(--line)}
 td label+button{border-top:1px solid var(--line)}th button.text{display:block;padding:4px 0;margin:0;min-height:0;font-size:13px}
@@ -314,6 +315,7 @@ function groupBox(v, key, column) {
   return `<label>Group <select data-group="${key}">${v.group_by ? '' : option('?', 'Not sorted', true)}${
     column.groups.map(g => option(g, g, v.group === g)).join('')}${option('', 'None of these', v.group_by && !v.group)}</select></label>`
 }
+const converted = v => v.amount && !v.amount.same ? v.amount.shown : ''
 const cites = v => v.cites ? '<em>may be from other work</em>' : ''
 function drawTable() {
   const j = jobs.extract, r = j?.result
@@ -324,20 +326,20 @@ function drawTable() {
       const c = p.cells[k]
       if (!c) return '<td></td>'
       if (c.values.length) return `<td>${c.values.map((v, n) => button(`${i}-${k}-${n}`,
-        `<b>${esc(v.value)}</b><small>${v.condition ? esc(v.condition) + ', ' : ''}page ${esc(v.pages)}</small>${cites(v)}`) + groupBox(v, `${i}-${k}-${n}`, column)).join('')}</td>`
+        `<b>${esc(v.value)}</b>${converted(v) && `<small class="same">${esc(converted(v))}</small>`}<small>${v.condition ? esc(v.condition) + ', ' : ''}page ${esc(v.pages)}</small>${cites(v)}`) + groupBox(v, `${i}-${k}-${n}`, column)).join('')}</td>`
       if (c.status === 'not_reported') return '<td><span>Not found</span></td>'
       return `<td>${button(`${i}-${k}-0`, `${WORDS[c.status]}<small>see why</small>`)}</td>`
     }).join('')}</tr>`).join('')}</tbody></table></div>
-    <p class="soft small">Each cell lists every checked value. Click one to see its sentence in the paper. “Not confirmed” means the AI's answers failed a check, so they aren't shown as facts. “May be from other work” means the sentence cites another paper. A group is a label Lattice gives, not the paper's words. You can change it.</p>
+    <p class="soft small">Each cell lists every checked value. Click one to see its sentence in the paper. “Not confirmed” means the AI's answers failed a check, so they aren't shown as facts. “May be from other work” means the sentence cites another paper. A group is a label Lattice gives, not the paper's words. You can change it. A line with = or ≈ is the value in the column's unit, worked out by code (≈ means rounded).</p>
     ${j.state === 'running' ? '' : '<button id="csv">Download for Excel</button>'}`)
 }
 function download() {
-  const r = jobs.extract.result, rows = [['Paper', 'Column', 'Value', 'Group', 'Group chosen by', 'Condition', 'Page', 'Sentence', 'Status', 'Note']]
+  const r = jobs.extract.result, rows = [['Paper', 'Column', 'Value', 'Converted', 'Unit', 'Group', 'Group chosen by', 'Condition', 'Page', 'Sentence', 'Status', 'Note']]
   for (const p of r.papers) p.cells.forEach((c, k) => {             // one row per value
-    for (const v of c.values) rows.push([p.title, r.columns[k].name, v.value,
+    for (const v of c.values) rows.push([p.title, r.columns[k].name, v.value, v.amount?.text, v.amount?.unit,
       v.group_by ? v.group || 'None of these' : '', {code: 'Same words', ai: 'AI', you: 'You'}[v.group_by], v.condition, 'p. ' + v.pages, v.sources[0].quote,
       'Checked', v.cites ? 'May be from other work' : ''])
-    if (!c.values.length) rows.push([p.title, r.columns[k].name, '', '', '', '', '', '', WORDS[c.status], c.reason])
+    if (!c.values.length) rows.push([p.title, r.columns[k].name, '', '', '', '', '', '', '', '', WORDS[c.status], c.reason])
   })
   const text = rows.map(row => row.map(v => `"${String(v ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
   const link = document.createElement('a')
@@ -409,7 +411,7 @@ function readCell(key, at = 0) {
   open = key; drawTable()
   if (!v) return read(p.title, `<p><b>${esc(r.columns[k].name)}:</b> ${WORDS[c.status]}. ${esc(c.reason)}</p>`, null, 0,
     'No checked sentence from the paper to show.')
-  read(p.title, `<p><b>${esc(r.columns[k].name)}:</b> ${esc(v.value)}</p>` + v.sources.map((s, m) => `<p><mark>${esc(s.quote)}</mark>
+  read(p.title, `<p><b>${esc(r.columns[k].name)}:</b> ${esc(v.value)} ${esc(converted(v))}</p>` + v.sources.map((s, m) => `<p><mark>${esc(s.quote)}</mark>
       <span class="soft small">page ${esc(s.pages)} ${cites(s)}</span>
       ${v.sources.length > 1 && p.pdf ? `<button class="text" data-source="${m}" ${m === at ? 'disabled' : ''}>${m === at ? 'Shown below' : 'Show this page'}</button>` : ''}</p>`).join(''),
     p.pdf, v.sources[at].page, p.finished ? 'The marked copy of this paper could not be made.'

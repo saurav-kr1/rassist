@@ -39,6 +39,9 @@ that cites another paper are marked, and listed last. For words the LLM is asked
 first of several, and code adds any group name printed in the sentences it read. These get the same checks. Values can still
 be missed.
 
+A number in another unit is also shown in the column's unit, such as `323 K` = 49.85 °C. Code does this (`trust/units.py`), and
+leaves the value alone when it is unsure, for example whether 104 °F is a temperature or a difference.
+
 On the page, a column of words can have groups, such as "Forced air" and "Immersion", so that papers using different words
 for the same thing can be counted together. Code sorts the values that match a name, the LLM sorts the rest (only into a
 name from the list, or none), and you can change any of them. A group is a label: the paper's own words stay beside it.
@@ -60,7 +63,7 @@ Re-running `lattice index` only processes new or changed PDFs and removes delete
 | `answer/` | the exact sentences that answer a question |
 | `matrix/` | columns, cell extraction, groups and counting papers |
 | `web/` | the browser page and the small server behind it |
-| `trust/` | quote, value, unit and fit checks; highlighted PDF copies |
+| `trust/` | quote, value, unit and fit checks; unit conversion; highlighted PDF copies |
 
 ## Evaluation file
 

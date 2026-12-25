@@ -19,6 +19,7 @@ from lattice.retrieve.sentences import find_candidates
 from lattice.store.db import Store
 from lattice.trust.fit import check_fit
 from lattice.trust.quote import QuoteCheck, QuotePart, check_quote
+from lattice.trust.units import Amount
 from lattice.trust.value import find_value, numbers_with_unit
 
 PROMPT_VERSION = "extract-v7"
@@ -69,6 +70,7 @@ class Source(BaseModel):
 class CellValue(BaseModel):
     value: str                         # as printed
     unit: str | None = None
+    amount: Amount | None = None       # in the column's unit, worked out by code
     sources: list[Source]              # best first
 
     @property
@@ -149,7 +151,7 @@ def extract_cell(llm: LLMProvider, retriever: Retriever, store: Store, doc_id: s
             if printed is None:
                 cell.rejected.append(Rejected(value=item.value, reason="value not in quote", check=quote))
                 continue
-            value = CellValue(value=printed.text, unit=printed.unit, sources=[])
+            value = CellValue(value=printed.text, unit=printed.unit, amount=printed.amount, sources=[])
             key = same_value_key(value.shown, column.name)
             known = found.get(key)
             if key in here or known and len(known.sources) >= MAX_SOURCES:

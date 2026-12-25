@@ -5,28 +5,8 @@ import re
 from pydantic import BaseModel
 
 from lattice.ingest.normalise import normalise
+from lattice.trust.units import KIND_OF, Amount, canonical, convert
 
-KINDS = {                      # units are case-sensitive: mW and MW, or s and S, are different things
-    "temperature": "°C ℃ °F K",
-    "discharge rate": "C",
-    "percentage": "%",
-    "number of cycles": "cycles cycle",
-    "time": "ms s sec second seconds min minute minutes h hr hrs hour hours day days month months year years",
-    "voltage": "mV V kV", "current": "mA A kA", "charge": "mAh Ah", "energy": "Wh kWh MWh J kJ MJ",
-    "power": "mW W kW MW", "length": "nm µm μm mm cm m km", "mass": "mg g kg",
-    "flow rate": "mL/min ml/min L/min l/min L/h L/s kg/s g/s", "speed": "mm/s cm/s m/s",
-    "pressure": "Pa kPa MPa bar mbar", "energy per mass": "Wh/kg", "energy per volume": "Wh/L",
-    "heat conductivity": "W/mK Wm-1K-1", "heat transfer coefficient": "W/m2K Wm-2K-1", "heat flux": "W/m2 kW/m2",
-    "area": "mm2 cm2 m2", "volume": "mm3 cm3 m3 mL ml L", "density": "kg/m3 g/cm3 kgm-3",
-}
-
-
-def _canonical(unit: str) -> str:
-    """One spelling per unit: "W/(m²·K)", "W/m^(2)K" and "W/m2 K" are all "W/m2K"."""
-    return re.sub(r"[\s^()·⋅*]", "", normalise(unit)[0])
-
-
-KIND_OF = {_canonical(unit): kind for kind, units in KINDS.items() for unit in units.split()}
 NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
 AFTER_NUMBER = re.compile(r"\s*(°\s?[A-Za-z]|(?:\^\([^)\s]*\)|[^\s,;:()\[\]-])*)")
 TEMPERATURE_WORDS = re.compile(r"temperature|ambient|heated|cooled|warm|\bhot|\bcold", re.I)
@@ -37,6 +17,7 @@ class Printed(BaseModel):
     text: str                          # exactly as the paper prints it
     unit: str | None = None            # the unit printed after it
     problem: str | None = None         # why its unit can't be right for the column
+    amount: Amount | None = None       # the value in the column's unit
 
 
 def _pattern(value: str) -> re.Pattern | None:
@@ -64,11 +45,18 @@ def _kind_of_bare_c(text: str, number: re.Match) -> str:
     return "unclear" if spaced and TEMPERATURE_WORDS.search(near) and not rate else "discharge rate"
 
 
+def _column_unit(expected: str | None, about: str) -> str | None:
+    """The unit to convert to, if the column has just one."""
+    if not expected or re.search(r"\s+or\s+|,", expected):
+        return None
+    return "°C" if expected.strip() == "C" and "temperature" in about.lower() else expected
+
+
 def _unit_problem(printed: list[tuple[str, str]], expected: str | None, about: str) -> str | None:
     """`printed` holds (unit, kind) for each number in the value whose unit we know."""
     wanted = set()
     for unit in re.split(r"\s+or\s+|,\s*", expected or ""):
-        kind = KIND_OF.get(_canonical(unit))
+        kind = KIND_OF.get(canonical(unit))
         if unit.strip() == "C" and "temperature" in about.lower():
             kind = "temperature"
         if kind is None:
@@ -87,7 +75,7 @@ def numbers_with_unit(quote: str, expected: str | None, about: str = "") -> list
     text, found = normalise(quote)[0], []
     for number in NUMBER.finditer(text):
         shown = AFTER_NUMBER.match(text, number.end())[1].replace(" ", "").rstrip(".")
-        kind = _kind_of_bare_c(text, number) if shown == "C" else KIND_OF.get(_canonical(shown))
+        kind = _kind_of_bare_c(text, number) if shown == "C" else KIND_OF.get(canonical(shown))
         if kind and _unit_problem([(shown, kind)], expected, about) is None \
                 and _unit_problem([("", "")], expected, about):            # the column's own unit is one we know
             found.append(number[0])
@@ -108,7 +96,7 @@ def find_value(value: str, quote: str, *, unit: str | None = None, expected: str
         for number in NUMBER.finditer(text, match.start(), match.end()):
             has_number = True
             shown = AFTER_NUMBER.match(text, number.end())[1].replace(" ", "").rstrip(".")
-            kind = _kind_of_bare_c(text, number) if shown == "C" else KIND_OF.get(_canonical(shown))
+            kind = _kind_of_bare_c(text, number) if shown == "C" else KIND_OF.get(canonical(shown))
             if kind:
                 printed.append((shown, kind))
         claimed = _pattern(unit).search(text) if unit and unit.strip() else None
@@ -116,6 +104,10 @@ def find_value(value: str, quote: str, *, unit: str | None = None, expected: str
                         unit=printed[-1][0] if printed else claimed[0] if claimed and has_number else None,
                         problem=_unit_problem(printed, expected, about))
         if found.problem is None:
+            target = _column_unit(expected, about)
+            if printed and target:
+                unit = "°C" if printed[-1] == ("C", "temperature") else printed[-1][0]
+                found.amount = convert(text, match.start(), match.end(), unit, target, about)
             return found
         first = first or found
     return first

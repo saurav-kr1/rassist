@@ -19,6 +19,8 @@ from lattice.matrix.extract import Cell, extract_cell
 from lattice.matrix.group import pick_group, suggest_groups
 from lattice.matrix.schema import Column
 from lattice.trust.highlight import highlight_quotes
+from lattice.trust.units import Amount
+from lattice.trust.value import find_value
 
 logger = logging.getLogger(__name__)
 
@@ -279,6 +281,8 @@ class Jobs:
             for paper in table["papers"]:
                 paper["cells"] = [_one_value_cell(c) for c in paper["cells"]]
             table["columns"] = [_column(c, table["papers"], k) for k, c in enumerate(table.get("columns", []))]
+            for k, column in enumerate(table["columns"]):
+                _convert_saved(column, [v for p in table["papers"] for c in p["cells"][k:k + 1] for v in c["values"]])
         except (OSError, ValueError, KeyError):               # none yet, or damaged: start empty
             return {}
         for job in last.values():
@@ -291,11 +295,24 @@ def _show(cell: Cell) -> dict:
     """What the page needs of a cell."""
     return {"status": cell.status,
             "reason": "; ".join(dict.fromkeys(f"“{r.value}”: {r.reason}" for r in cell.rejected)) if not cell.values else "",
-            "values": [{"value": v.shown, "group": None, "group_by": None, "condition": v.condition or "", "pages": v.pages, "cites": v.cites_other_work,
+            "values": [{"value": v.shown, "amount": _amount(v.amount), "group": None, "group_by": None, "condition": v.condition or "", "pages": v.pages, "cites": v.cites_other_work,
                         "sources": [{"quote": s.check.printed, "pages": s.check.page_label,
                                      "page": s.check.parts[0].page_no, "condition": s.condition or "",
                                      "cites": s.cites_other_work} for s in v.sources]}
                        for v in cell.values]}
+
+
+def _amount(amount: Amount | None) -> dict | None:
+    return amount and {"shown": amount.shown, "text": amount.text, "unit": amount.unit, "same": amount.same}
+
+
+def _convert_saved(column: dict, values: list[dict]) -> None:
+    """Values saved before units were converted: their sentences are saved too, so no AI is needed."""
+    for value in values:
+        if "amount" not in value:
+            found = find_value(value["value"], value["sources"][0]["quote"], expected=column["unit"],
+                               about=f"{column['name']} {column['description']}")
+            value["amount"] = _amount(found and found.amount)
 
 
 def _column(old: dict | str, papers: list[dict], k: int) -> dict:
